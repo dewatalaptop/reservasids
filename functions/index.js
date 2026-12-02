@@ -7,6 +7,7 @@ const { onSchedule } = require("firebase-functions/v2/scheduler");
 const { handleBoard } = require("./board");
 const { handleDevice, kirimPush } = require("./devices");
 const { pesanPermintaanBaru, jalankanRingkasanPagi } = require("./push");
+const { laptopOnline, tanyaLaptop } = require("./asistenLaptop");
 const ReservasiCore = require("./reservasi-core"); // salinan dari dolansawahhomepage (scripts/sync-core.sh)
 const { STATUS_BATAL, LIMITS, isCancelled, sisaKapasitas, cekAturanTempat, validateRequest } = require("./submit");
 
@@ -347,6 +348,33 @@ function callAiCepat(body, { geminiMs = 7000, hedgeMs = 2500, zaiMs = 6000 } = {
   });
 }
 
+// Laptop (Claude Code) dapat kesempatan pertama bila detaknya segar. Kalau belum menjawab dalam 3,5 dtk
+// (atau langsung gagal), jalur Gemini/z.ai ikut berjalan dan jawaban valid PERTAMA yang dipakai.
+// Laptop mati -> langsung jalur lama tanpa menunggu. Total paling lama ~10,5 dtk (halaman admin menunggu 12 dtk).
+async function callAiDenganLaptop(body, laptopPayload) {
+  let online = false;
+  try { online = await laptopOnline(admin.firestore()); } catch (e) { online = false; }
+  if (!online) return callAiCepat(body);
+  return new Promise((resolve, reject) => {
+    let selesai = false, cadangan = false, berjalan = 0;
+    const galat = [];
+    const menang = (hasil, sumber) => { if (selesai) return; selesai = true; clearTimeout(timer); logger.info(`AI catatan: dijawab ${sumber}.`); resolve(hasil); };
+    const gagal = (err) => {
+      galat.push(err && err.message); berjalan--;
+      if (selesai) return;
+      if (!cadangan) { mulaiCadangan(); return; }
+      if (berjalan === 0) { selesai = true; clearTimeout(timer); reject(new Error(galat.join("; "))); }
+    };
+    const mulaiCadangan = () => {
+      if (cadangan || selesai) return; cadangan = true; berjalan++;
+      callAiCepat(body, { geminiMs: 5500, hedgeMs: 2000, zaiMs: 5000 }).then((h) => menang(h, "Gemini/z.ai"), gagal);
+    };
+    berjalan++;
+    tanyaLaptop(admin.firestore(), laptopPayload, { waitMs: 10000 }).then((h) => menang(h, "Claude laptop"), gagal);
+    const timer = setTimeout(mulaiCadangan, 3500);
+  });
+}
+
 // Hasil AI digabung dengan deteksi aturan (reservasi-core.js, sama dengan yang dijalankan di halaman admin):
 // pola "nama + jumlah" seperti "sate ayam 30" tetap tertangkap walau AI gagal/lambat.
 async function analyzeTambahanWithAi({ tambahan, knownMenuNames, existingMenus }) {
@@ -404,7 +432,7 @@ Balas HANYA JSON valid tanpa markdown: {"items":[{"mentionedText":"...","possibl
   let parsed;
   try {
     // Admin menunggu jawaban ini sebelum bisa kirim WA/menyimpan: paling lama ~8,5 detik (lihat callAiCepat).
-    parsed = await callAiCepat(body);
+    parsed = await callAiDenganLaptop(body, { tambahan, knownMenuNames, pesananSekarang });
   } catch (err) {
     logger.warn("checkReservationCompleteness: AI gagal semua:", err.message);
     return { items: [], error: "AI sedang sibuk, hasil hanya dari deteksi otomatis sederhana." };

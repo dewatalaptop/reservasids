@@ -4,3 +4,9 @@ functions/.env.*
 firebase-debug.log
 firebase-debug.*.log
 .firebase/
+# asisten laptop: kunci rahasia & berkas kerja lokal
+asisten-laptop/kunci.json
+asisten-laptop/*.json.bak
+asisten-laptop/kerja/
+asisten-laptop/asisten.log
+asisten-laptop/.jalan*
