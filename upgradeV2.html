@@ -1338,6 +1338,7 @@
                 <div class="data-actions">
                     ${r.nomorHp ? `<button class="whatsapp" onclick="contactViaWhatsApp('${r.id}')"><i class="fab fa-whatsapp"></i> Hubungi</button>` : ''}
                     ${thankYouButtonHtml} 
+                    <button class="copy-dp" onclick="copyDetailDp('${r.id}', this)"><i class="fas fa-copy"></i> Copy Detail DP</button>
                     <button onclick="editReservasi('${r.id}')"><i class="fas fa-edit"></i> Edit</button>
                     <button class="danger" onclick="hapusReservasi('${r.id}')"><i class="fas fa-trash-alt"></i> Hapus</button>
                 </div>
@@ -2731,6 +2732,40 @@
             console.error("Export error:", e); 
             showToast("Terjadi kesalahan saat membuat kode ekspor.", "error"); 
         }
+    }
+
+    // Salin detail DP satu reservasi ke clipboard:
+    //   DP Reservasi
+    //   <atas nama>
+    //   <tanggal bulan tahun>, mis. "12 Desember 2026"
+    function dpDetailText(r) {
+        const BULAN = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
+        const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(r.date || '');
+        const tgl = m ? `${Number(m[3])} ${BULAN[Number(m[2]) - 1]} ${m[1]}` : (r.date || '-');
+        return ['DP Reservasi', (r.nama || '-').trim(), tgl].join('\n');
+    }
+    function copyTextToClipboard(text) {
+        // Cadangan execCommand: clipboard API bisa ditolak (http, iframe tanpa izin clipboard-write, browser lama).
+        const legacy = () => new Promise((resolve, reject) => {
+            const ta = document.createElement('textarea');
+            ta.value = text; ta.setAttribute('readonly', ''); ta.style.position = 'fixed'; ta.style.top = '-1000px'; ta.style.opacity = '0';
+            document.body.appendChild(ta); ta.select(); ta.setSelectionRange(0, text.length);
+            let ok = false; try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+            ta.remove(); ok ? resolve() : reject(new Error('copy gagal'));
+        });
+        if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text).catch(legacy);
+        return legacy();
+    }
+    function copyDetailDp(id, btn) {
+        let r = null;
+        for (const k in dataReservasi) { r = (dataReservasi[k] || []).find(x => x.id === id); if (r) break; }
+        if (!r) { showToast('Data reservasi tidak ditemukan.', 'error'); return; }
+        copyTextToClipboard(dpDetailText(r))
+            .then(() => {
+                showToast('Detail DP disalin: ' + (r.nama || ''));
+                if (btn) { const old = btn.innerHTML; btn.innerHTML = '<i class="fas fa-check"></i> Tersalin'; btn.disabled = true; setTimeout(() => { btn.innerHTML = old; btn.disabled = false; }, 1600); }
+            })
+            .catch(() => showToast('Gagal menyalin. Coba lagi.', 'error'));
     }
 
     function copyExportCode() {
