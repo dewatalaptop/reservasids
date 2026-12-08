@@ -300,6 +300,54 @@
     .billing-val.sisa-lunas  { color: #10b981; font-size: 1.05rem; }
     .billing-val.dp-val      { color: #b45309; }
 
+    /* HERO: jumlah yang HARUS ditagih sekarang -- ini yang paling sering
+       ditanyakan kasir, jadi harus langsung kelihatan tanpa menghitung manual. */
+    .cashier-hero {
+      margin: 12px 16px 0;
+      border-radius: 10px;
+      padding: 12px 14px;
+      text-align: center;
+    }
+    .cashier-hero.hero-lunas { background: #ecfdf5; border: 1px solid #a7f3d0; }
+    .cashier-hero.hero-dp    { background: #fff7ed; border: 1px solid #fed7aa; }
+    .cashier-hero.hero-belum { background: #fef2f2; border: 1px solid #fecaca; }
+    .hero-label {
+      display: block; font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.5px;
+      font-weight: 700; margin-bottom: 4px;
+    }
+    .hero-lunas  .hero-label { color: #047857; }
+    .hero-dp     .hero-label { color: #b45309; }
+    .hero-belum  .hero-label { color: #b91c1c; }
+    .hero-amount { display: block; font-family: 'Oswald', sans-serif; font-size: 1.8rem; font-weight: 700; }
+    .hero-lunas  .hero-amount { color: #047857; }
+    .hero-dp     .hero-amount { color: #b45309; }
+    .hero-belum  .hero-amount { color: #b91c1c; }
+    .hero-progress {
+      margin-top: 8px; height: 6px; background: rgba(0,0,0,0.08); border-radius: 4px; overflow: hidden;
+    }
+    .hero-progress-bar { height: 100%; background: #f59e0b; border-radius: 4px; }
+    .hero-progress-label {
+      font-size: 0.68rem; color: #92400e; margin-top: 5px; display: block; font-weight: 600;
+    }
+
+    /* Breakdown: alur hitungan Sub-Total -> PPN -> Total -> DP -> Sisa disusun
+       berurutan ke bawah supaya kasir tinggal membaca, tidak perlu menghitung sendiri. */
+    .cashier-breakdown {
+      padding: 10px 16px 4px;
+      border-bottom: 1px solid #f0f0f0;
+    }
+    .bd-row {
+      display: flex; justify-content: space-between; align-items: baseline;
+      font-size: 0.85rem; color: #777; padding: 3px 0;
+    }
+    .bd-row .bd-val { font-weight: 600; color: var(--dark); }
+    .bd-row.bd-total {
+      border-top: 1px dashed #ddd; margin-top: 4px; padding-top: 7px;
+      font-weight: 700; color: var(--dark);
+    }
+    .bd-row.bd-total .bd-val { color: var(--primary-dark); font-size: 1rem; }
+    .bd-row.bd-dp .bd-val { color: #b45309; }
+
     /* Menu list in kasir */
     .cashier-menu-section {
       padding: 10px 16px 0;
@@ -339,11 +387,6 @@
     .cashier-note-warning {
       font-size: 0.72rem; color: #b91c1c; font-style: italic;
       margin-top: 6px; display: block;
-    }
-
-    /* No price indicator */
-    .no-price-info {
-      font-size: 0.75rem; color: #aaa; font-style: italic;
     }
 
     .cashier-empty {
@@ -1142,9 +1185,6 @@
 
       // Apakah ada harga atau semua 0?
       const hasPrice = calc.subTotal > 0;
-      const noPriceNote = !hasPrice
-        ? '<div class="no-price-info" style="padding: 6px 16px 10px; font-size:0.75rem; color:#aaa; font-style:italic;"><i class="fas fa-info-circle"></i> Harga paket belum dikonfigurasi di sistem.</div>'
-        : '';
 
       // Menu list HTML
       let menuListHtml = '';
@@ -1173,6 +1213,39 @@
       const sisaClass = calc.sisa <= 0 ? 'billing-val sisa-lunas' : 'billing-val sisa-val';
       const sisaText  = calc.sisa <= 0 ? 'LUNAS ✓' : formatRupiah(calc.sisa);
 
+      // ✅ HERO: jawaban langsung untuk pertanyaan kasir yang paling sering muncul
+      // -- "tamu ini harus bayar berapa SEKARANG?" -- tanpa perlu menghitung manual
+      // dari Sub-Total/PPN/DP sendiri.
+      let heroHtml = '';
+      if (!hasPrice) {
+        heroHtml =
+          '<div class="cashier-hero hero-belum">' +
+            '<span class="hero-label"><i class="fas fa-exclamation-circle"></i> Harga Belum Diketahui</span>' +
+            '<span class="hero-amount" style="font-size:1rem;">Cek manual ke admin/dapur</span>' +
+          '</div>';
+      } else if (calc.sisa <= 0) {
+        heroHtml =
+          '<div class="cashier-hero hero-lunas">' +
+            '<span class="hero-label"><i class="fas fa-check-circle"></i> Status Pembayaran</span>' +
+            '<span class="hero-amount">LUNAS — Tidak Ada Tagihan</span>' +
+          '</div>';
+      } else {
+        const progressPct = calc.totalSetelahPajak > 0
+          ? Math.min(100, Math.round((calc.dp / calc.totalSetelahPajak) * 100))
+          : 0;
+        const heroClass = calc.dp > 0 ? 'hero-dp' : 'hero-belum';
+        const heroLabel = calc.dp > 0
+          ? '<i class="fas fa-hand-holding-usd"></i> Sisa yang Harus Ditagih Sekarang'
+          : '<i class="fas fa-hand-holding-usd"></i> Belum DP — Tagih Penuh Sekarang';
+        heroHtml =
+          '<div class="cashier-hero ' + heroClass + '">' +
+            '<span class="hero-label">' + heroLabel + '</span>' +
+            '<span class="hero-amount">' + formatRupiah(calc.sisa) + '</span>' +
+            '<div class="hero-progress"><div class="hero-progress-bar" style="width:' + progressPct + '%"></div></div>' +
+            '<span class="hero-progress-label">Sudah dibayar ' + progressPct + '% (DP ' + formatRupiah(calc.dp) + ' dari ' + formatRupiah(calc.totalSetelahPajak) + ')</span>' +
+          '</div>';
+      }
+
       cardsHtml +=
         '<div class="cashier-card ' + statusClass + '">' +
 
@@ -1186,25 +1259,19 @@
             '<div class="cashier-time-badge">' + r.jam + '</div>' +
           '</div>' +
 
-          // BILLING
-          '<div class="cashier-billing">' +
-            '<div class="billing-item">' +
-              '<span class="billing-label">DP Masuk</span>' +
-              '<span class="billing-val dp-val">' + formatRupiah(calc.dp) + '</span>' +
-            '</div>' +
-            '<div class="billing-item">' +
-              '<span class="billing-label">Sub-Total</span>' +
-              '<span class="billing-val">' + (hasPrice ? formatRupiah(calc.subTotal) : '-') + '</span>' +
-            '</div>' +
-            '<div class="billing-item">' +
-              '<span class="billing-label">Total incl. PPN 10%</span>' +
-              '<span class="billing-val total-val">' + (hasPrice ? formatRupiah(calc.totalSetelahPajak) : '-') + '</span>' +
-            '</div>' +
-            '<div class="billing-item">' +
-              '<span class="billing-label">Sisa Tagihan</span>' +
-              '<span class="' + sisaClass + '">' + (hasPrice ? sisaText : '-') + '</span>' +
-            '</div>' +
-          '</div>' +
+          // HERO (jawaban langsung: berapa yang harus ditagih sekarang)
+          heroHtml +
+
+          // BREAKDOWN (alur hitungan, dibaca dari atas ke bawah)
+          (hasPrice ?
+            '<div class="cashier-breakdown">' +
+              '<div class="bd-row"><span>Sub-Total Menu</span><span class="bd-val">' + formatRupiah(calc.subTotal) + '</span></div>' +
+              '<div class="bd-row"><span>PPN 10%</span><span class="bd-val">+ ' + formatRupiah(calc.ppn) + '</span></div>' +
+              '<div class="bd-row bd-total"><span>Total Tagihan</span><span class="bd-val">' + formatRupiah(calc.totalSetelahPajak) + '</span></div>' +
+              '<div class="bd-row bd-dp"><span>DP Sudah Masuk</span><span class="bd-val">- ' + formatRupiah(calc.dp) + '</span></div>' +
+              '<div class="bd-row bd-total"><span>Sisa Tagihan</span><span class="' + sisaClass + '">' + sisaText + '</span></div>' +
+            '</div>'
+          : '') +
 
           // MENU LIST
           '<div class="cashier-menu-section">' +
@@ -1212,7 +1279,6 @@
             '<div class="cashier-menu-list">' + menuListHtml + '</div>' +
           '</div>' +
 
-          noPriceNote +
           catatanHtml +
 
         '</div>';
