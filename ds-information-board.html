@@ -151,10 +151,20 @@
       background: white; border-radius: var(--radius); padding: 16px;
       box-shadow: var(--shadow); position: relative; border-left: 5px solid #ccc;
     }
+    /* ✅ Tint lembut supaya reservasi yang mendesak (<=30 menit lagi / lewat)
+       langsung menonjol di antara kartu-kartu lain tanpa harus membaca jamnya. */
+    .res-card.res-card-urgent { background: #fffaf9; }
 
     .card-top-row { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 10px; }
     .time-group { display: flex; flex-direction: column; }
     .res-time { font-family: 'Oswald', sans-serif; font-size: 1.8rem; color: var(--primary-dark); font-weight: 600; line-height: 1; }
+
+    .porsi-chip {
+      display: inline-flex; align-items: center; gap: 5px;
+      background: #eef2f5; color: var(--primary-dark);
+      font-size: 0.78rem; font-weight: 700; padding: 5px 10px; border-radius: 20px;
+      height: fit-content;
+    }
 
     .countdown-badge {
       display: inline-flex; align-items: center; gap: 5px;
@@ -176,6 +186,18 @@
     .menu-name { font-size: 0.95rem; font-weight: 500; color: #333; flex: 1; line-height: 1.3; }
     .menu-detail-text { display: block; font-size: 0.8rem; color: #777; font-style: italic; margin-left: 0; margin-top: 2px; line-height: 1.2;}
     .extra-detected { color: var(--primary); font-weight: 600; font-size: 0.75rem; display: inline-block; background: #e0f2f1; padding: 1px 4px; border-radius: 3px; margin-left: 4px; }
+
+    /* Kotak catatan di kartu Floor -- dipakai bersama warna kategori di bawah
+       (sama persis dengan kategori di Dapur) supaya bahasa visualnya konsisten
+       di semua tab, dan kata kunci alergi/permintaan ikut disorot seperti di Dapur. */
+    .floor-note-box {
+      margin-top: 10px; padding: 10px 12px; border-radius: 8px;
+      font-size: 0.82rem; line-height: 1.5; border: 1px solid #eee;
+    }
+    .floor-note-title {
+      font-weight: 700; display: flex; align-items: center; gap: 6px;
+      margin-bottom: 4px; font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.4px;
+    }
 
     /* ============ KITCHEN ============ */
     .kitchen-section { margin-bottom: 30px; }
@@ -209,6 +231,15 @@
     }
     .comp-count { background: var(--accent); color: white; }
 
+    /* Lencana "item paling banyak dipesan" pada entri pertama tiap daftar Dapur
+       (sudah terurut menurun) -- supaya dapur langsung tahu prioritas tertinggi. */
+    .top-badge {
+      display: inline-flex; align-items: center; gap: 4px;
+      background: #fff1e6; color: #c2410c;
+      font-size: 0.65rem; font-weight: 700; padding: 2px 7px; border-radius: 10px;
+      margin-left: 6px; vertical-align: middle;
+    }
+
     /* ============ NOTES SECTION ============ */
     .notes-section-header {
       background: linear-gradient(to right, #fff8e1, white);
@@ -221,6 +252,15 @@
       display: flex; align-items: flex-start; gap: 12px; transition: background 0.1s;
     }
     .note-item:last-child { border-bottom: none; }
+
+    /* Kategori catatan (dipakai juga oleh .floor-note-box di kartu Floor) --
+       border + tint kiri supaya kategori kelihatan sekilas tanpa baca teksnya. */
+    .note-danger,  .floor-note-box.note-danger { border-left: 4px solid var(--danger); background: #fff7f7; }
+    .note-action,  .floor-note-box.note-action { border-left: 4px solid var(--primary); background: #f2fbfa; }
+    .note-normal,  .floor-note-box.note-normal { border-left: 4px solid #ddd; }
+    .floor-note-box.note-danger .floor-note-title { color: #b91c1c; }
+    .floor-note-box.note-action .floor-note-title { color: var(--primary-dark); }
+    .floor-note-box.note-normal .floor-note-title { color: #777; }
     .note-time-badge {
       flex-shrink: 0; background: var(--primary-dark); color: white;
       font-family: 'Oswald', sans-serif; font-size: 1rem; font-weight: 600;
@@ -471,6 +511,21 @@
 
   <div id="view-kitchen" class="content-area">
 
+<!-- RINGKASAN DAPUR -->
+<div class="stats-row" style="margin-bottom:20px;">
+  <div class="stat-card" style="border-top-color: #b45309;">
+    <div class="stat-val" id="kitchenStatCatatan">0</div>
+    <div class="stat-label">Catatan Aktif</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-val" id="kitchenStatMenu">0</div>
+    <div class="stat-label">Menu Berbeda</div>
+  </div>
+  <div class="stat-card" style="border-top-color: var(--accent);">
+    <div class="stat-val" id="kitchenStatComp">0</div>
+    <div class="stat-label">Komponen Prep</div>
+  </div>
+</div>
 
 <!-- SECTION 1: CATATAN & REQUEST TAMBAHAN -->
 <div class="kitchen-section">
@@ -484,6 +539,9 @@
 <!-- SECTION 2: MENU UTAMA (PLATING) -->
 <div class="kitchen-section">
   <div class="section-header"><i class="fas fa-concierge-bell"></i> Menu Utama (Plating)</div>
+  <small style="display:block; margin-bottom:12px; color:#666; font-size:0.85rem; padding-left:5px;">
+    <i class="fas fa-clock"></i> Jam di tiap item = reservasi tercepat yang butuh menu itu, supaya dapur tahu mana yang harus disiapkan duluan.
+  </small>
   <div class="prep-list" id="kitchenMenuContainer"></div>
 </div>
 
@@ -960,9 +1018,13 @@
     }
 
     data.forEach(r => {
-      const hour        = parseInt(r.jam);
-      const borderColor = hour >= 15 ? 'var(--accent)' : 'var(--secondary)';
-      const timer       = getTimerData(r.jam);
+      const timer = getTimerData(r.jam);
+      // ✅ Border kartu sekarang mengikuti urgensi waktu (sama seperti badge countdown-nya),
+      // bukan sekadar pagi/siang -- jadi satu lirikan ke grid langsung menunjukkan mana
+      // yang paling perlu disiapkan duluan.
+      const urgencyBorder = { 'timer-late': 'var(--danger)', 'timer-warn': 'var(--accent)', 'timer-safe': 'var(--primary)' };
+      const borderColor   = urgencyBorder[timer.class] || 'var(--secondary)';
+      const urgentClass   = timer.class === 'timer-late' ? ' res-card-urgent' : '';
 
       let combinedMenus = [];
       if (r.menus && r.menus.length) {
@@ -975,10 +1037,12 @@
         if (detectedExtras.length > 0) combinedMenus = [...combinedMenus, ...detectedExtras];
       }
 
+      let resTotalQty = 0;
       let menuHtml = combinedMenus.map(item => {
         // ✅ Fallback ke 1 kalau quantity kosong/invalid, biar tidak jadi NaN dan meracuni totalItems
         const qty = parseInt(item.quantity) || 1;
-        totalItems += qty;
+        totalItems  += qty;
+        resTotalQty += qty;
         const details      = menuDetailsCache[item.name] || [];
         const detailString = details.length > 0 ? '<span class="menu-detail-text">• ' + details.join(', ') + '</span>' : '';
         const extraBadge   = item.isExtra ? '<span class="extra-detected">Extra (Catatan)</span>' : '';
@@ -988,8 +1052,26 @@
           '</div>';
       }).join('');
 
+      // ✅ Kotak catatan sekarang pakai kategori + sorot kata kunci yang sama dengan
+      // tab Dapur (alergi/tanpa = merah, tambah/extra = teal), jadi staf floor juga
+      // langsung lihat peringatan penting tanpa membaca seluruh kalimat.
+      let catatanHtml = '';
+      if (r.tambahan) {
+        const cat = getNoteClass(r.tambahan);
+        const titleMap = {
+          danger: '<i class="fas fa-triangle-exclamation"></i> Perhatian — Alergi/Permintaan Khusus',
+          action: '<i class="fas fa-circle-plus"></i> Permintaan Tambahan',
+          normal: '<i class="fas fa-comment-dots"></i> Catatan'
+        };
+        catatanHtml =
+          '<div class="floor-note-box note-' + cat + '">' +
+            '<div class="floor-note-title">' + titleMap[cat] + '</div>' +
+            '<div class="note-text">' + highlightKeywords(String(r.tambahan)) + '</div>' +
+          '</div>';
+      }
+
       container.innerHTML +=
-        '<div class="res-card" style="border-left-color: ' + borderColor + '">' +
+        '<div class="res-card' + urgentClass + '" style="border-left-color: ' + borderColor + '">' +
           '<div class="card-top-row">' +
             '<div class="time-group">' +
               '<div class="res-time">' + r.jam + '</div>' +
@@ -997,13 +1079,14 @@
                 '<i class="fas fa-stopwatch"></i> ' + timer.text +
               '</div>' +
             '</div>' +
+            '<span class="porsi-chip"><i class="fas fa-utensils"></i> ' + resTotalQty + ' porsi</span>' +
           '</div>' +
           '<div class="res-details">' +
             '<span class="res-name">' + escapeHtml(r.nama) + '</span>' +
             '<div class="res-meta"><span><i class="fas fa-users"></i> ' + r.jumlah + ' Org</span> • <span>' + (r.tempat || '?') + '</span></div>' +
           '</div>' +
           '<div class="menu-box">' + (menuHtml || '<small>Belum ada menu</small>') + '</div>' +
-          (r.tambahan ? '<div style="margin-top:10px;font-size:0.8rem;background:#fff5f5;padding:10px;border-radius:6px;color:var(--danger); border:1px dashed #feb2b2; line-height:1.4;"><i class="fas fa-comment-dots"></i> <b>Catatan:</b> ' + escapeHtml(String(r.tambahan)) + '</div>' : '') +
+          catatanHtml +
         '</div>';
     });
     document.getElementById('totalItems').innerText = totalItems;
@@ -1028,6 +1111,7 @@
     } else {
       notesCountEl.style.display = 'none';
     }
+    document.getElementById('kitchenStatCatatan').innerText = notesList.length;
 
     notesList.forEach(r => {
       notesCont.innerHTML +=
@@ -1049,12 +1133,16 @@
     }
 
     // --- AGGREGASI MENU & KOMPONEN ---
+    // ✅ menuAgg menyimpan juga "earliestJam" -- reservasi tercepat yang butuh
+    // menu itu -- supaya dapur tahu urutan prioritas penyiapan, bukan cuma jumlahnya.
     const menuAgg = {};
     globalCompDetails = {};
 
     data.forEach(r => {
       const processItem = (name, qty, sourceLabel) => {
-        menuAgg[name] = (menuAgg[name] || 0) + qty;
+        if (!menuAgg[name]) menuAgg[name] = { count: 0, earliestJam: r.jam };
+        menuAgg[name].count += qty;
+        if (r.jam < menuAgg[name].earliestJam) menuAgg[name].earliestJam = r.jam;
         const details = menuDetailsCache[name];
         if (details && details.length > 0) {
           details.forEach(comp => {
@@ -1081,14 +1169,22 @@
       }
     });
 
+    document.getElementById('kitchenStatMenu').innerText = Object.keys(menuAgg).length;
+    document.getElementById('kitchenStatComp').innerText = Object.keys(globalCompDetails).length;
+
     // --- RENDER MENU UTAMA ---
     const menuCont = document.getElementById('kitchenMenuContainer');
     menuCont.innerHTML = '';
-    Object.entries(menuAgg).sort((a, b) => b[1] - a[1]).forEach(([name, count]) => {
+    Object.entries(menuAgg).sort((a, b) => b[1].count - a[1].count).forEach(([name, d], idx) => {
+      const timer = getTimerData(d.earliestJam);
+      const topBadge = (idx === 0 && d.count > 0) ? ' <span class="top-badge"><i class="fas fa-fire"></i> Terbanyak</span>' : '';
       menuCont.innerHTML +=
         '<div class="prep-item">' +
-          '<span class="prep-name">' + escapeHtml(name) + '</span>' +
-          '<span class="prep-count">' + count + '</span>' +
+          '<div class="prep-info">' +
+            '<span class="prep-name">' + escapeHtml(name) + topBadge + '</span>' +
+            '<span class="countdown-badge ' + timer.class + '" style="margin-top:6px;"><i class="fas fa-clock"></i> Perlu jam ' + d.earliestJam + '</span>' +
+          '</div>' +
+          '<span class="prep-count">' + d.count + '</span>' +
         '</div>';
     });
     if (!menuCont.innerHTML) menuCont.innerHTML = '<div style="padding:20px; text-align:center; color:#888;">Belum ada pesanan.</div>';
@@ -1096,10 +1192,15 @@
     // --- RENDER KOMPONEN ---
     const compCont = document.getElementById('kitchenCompContainer');
     compCont.innerHTML = '';
-    Object.entries(globalCompDetails).sort((a, b) => b[1].total - a[1].total).forEach(([name, d]) => {
+    Object.entries(globalCompDetails).sort((a, b) => b[1].total - a[1].total).forEach(([name, d], idx) => {
       const sourceArray = Array.from(d.sources);
       let sourceText = 'Utk: ' + sourceArray.slice(0, 4).join(', ');
       if (sourceArray.length > 4) sourceText += ', dll';
+
+      // ✅ Jam tercepat di antara semua reservasi yang butuh komponen ini -- prioritas prep.
+      const earliestJam = d.items.reduce((min, it) => (it.jam < min ? it.jam : min), d.items[0].jam);
+      const timer        = getTimerData(earliestJam);
+      const topBadge      = (idx === 0 && d.total > 0) ? ' <span class="top-badge"><i class="fas fa-fire"></i> Terbanyak</span>' : '';
 
       // ✅ JSON.stringify menghasilkan literal string JS yang valid (aman utk apostrof/kutip),
       // lalu di-escapeHtml lagi agar aman ditempel ke dalam atribut HTML onclick="..."
@@ -1107,8 +1208,9 @@
       compCont.innerHTML +=
         '<div class="prep-item clickable" onclick="showComponentDetail(' + compNameJs + ')" style="cursor:pointer;">' +
           '<div class="prep-info">' +
-            '<span class="prep-name"><i class="fas fa-search-plus" style="color:var(--primary); font-size:0.8rem; margin-right:4px;"></i> ' + escapeHtml(name) + '</span>' +
+            '<span class="prep-name"><i class="fas fa-search-plus" style="color:var(--primary); font-size:0.8rem; margin-right:4px;"></i> ' + escapeHtml(name) + topBadge + '</span>' +
             '<span class="prep-sources">' + escapeHtml(sourceText) + '</span>' +
+            '<span class="countdown-badge ' + timer.class + '" style="margin-top:4px;"><i class="fas fa-clock"></i> Perlu jam ' + earliestJam + '</span>' +
           '</div>' +
           '<span class="prep-count comp-count">' + d.total + '</span>' +
         '</div>';
