@@ -13,8 +13,6 @@
 
   <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-firestore.js"></script>
 
-  <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-auth.js"></script>
-
   <style>
     :root {
       --primary: #2a9d8f;
@@ -956,53 +954,6 @@
   let tarikSekarang = null;
   document.addEventListener('visibilitychange', () => { if (!document.hidden && tarikSekarang) tarikSekarang(); });
 
-  // --- FALLBACK SEMENTARA (billing GCP mati -> boardReservations/Cloud Run tidak jalan) ---
-  // Membaca Firestore langsung (seperti upgradeV2.html) dan menyaring field di browser, meniru
-  // pilihFieldPapan() di functions/board.js, supaya nomor HP tamu tetap tidak pernah dirender.
-  // HAPUS blok ini setelah billing project diperbaiki dan boardReservations normal lagi.
-  const STATUS_BATAL_LOCAL = ["batal", "dibatalkan", "cancel", "cancelled", "canceled", "ditolak", "rejected", "kedaluwarsa"];
-  function isCancelledLocal(x) {
-    return STATUS_BATAL_LOCAL.includes(String(x && x.status != null ? x.status : '').trim().toLowerCase());
-  }
-  function pilihFieldPapanLocal(id, x) {
-    const menus = Array.isArray(x.menus) ? x.menus.slice(0, 50).map((m) => {
-      const o = { name: String((m && m.name) || '').slice(0, 100), quantity: parseInt(m && m.quantity, 10) || 0 };
-      if (m && typeof m.price === 'number') o.price = m.price;
-      return o;
-    }) : [];
-    return {
-      id: String(id),
-      nama: String(x.nama || '').slice(0, 80),
-      jam: typeof x.jam === 'string' ? x.jam.slice(0, 5) : '',
-      tempat: String(x.tempat || '').slice(0, 100),
-      jumlah: Math.max(0, parseInt(x.jumlah, 10) || 0),
-      menus,
-      tambahan: String(x.tambahan || '').slice(0, 1000),
-      dp: typeof x.dp === 'number' ? x.dp : (parseFloat(x.dp) || 0)
-    };
-  }
-  let anonAuthReady = null;
-  function ensureAnonAuth() {
-    if (!anonAuthReady) {
-      anonAuthReady = firebase.auth().currentUser
-        ? Promise.resolve()
-        : firebase.auth().signInAnonymously();
-    }
-    return anonAuthReady;
-  }
-  async function fetchViaFirestoreFallback(dateStr) {
-    await ensureAnonAuth();
-    const snap = await db.collection('reservations').where('date', '==', dateStr).limit(500).get();
-    const items = [];
-    snap.forEach((doc) => {
-      const x = doc.data() || {};
-      if (isCancelledLocal(x)) return;
-      items.push(pilihFieldPapanLocal(doc.id, x));
-    });
-    return items;
-  }
-  // --- akhir blok fallback sementara ---
-
   function loadData(dateObj) {
     document.getElementById('loader').style.display = 'flex';
     if (unsubscribe) unsubscribe();
@@ -1015,19 +966,12 @@
 
     const tarik = async () => {
       try {
-        let items;
-        try {
-          const res = await fetch(BOARD_URL + '?date=' + dateStr, { cache: 'no-store' });
-          if (!res.ok) throw new Error('HTTP ' + res.status);
-          const data = await res.json();
-          items = data.items || [];
-        } catch (fnErr) {
-          console.warn('boardReservations gagal, fallback baca Firestore langsung (sementara):', fnErr && fnErr.message);
-          items = await fetchViaFirestoreFallback(dateStr);
-        }
+        const res = await fetch(BOARD_URL + '?date=' + dateStr, { cache: 'no-store' });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const data = await res.json();
         if (seq !== loadSeq) return; // pengguna sudah pindah tanggal
         // Default jam agar dokumen tanpa field 'jam' tidak meng-crash sort/render
-        allReservations = items.map(x => ({ ...x, jam: x.jam || '00:00' })).sort((a, b) => a.jam.localeCompare(b.jam));
+        allReservations = (data.items || []).map(x => ({ ...x, jam: x.jam || '00:00' })).sort((a, b) => a.jam.localeCompare(b.jam));
         try {
           renderUI();
           updateSyncStatus(true);
