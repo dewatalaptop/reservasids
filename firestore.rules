@@ -2,9 +2,7 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // Staf sungguhan login email/password; anon = sesi tanpa login yang dipakai fallback baca-saja/buat-permintaan
-    // ketika Cloud Function sedang mati (lihat ds-information-board.html, reservasimandiri.html). Anon TIDAK BOLEH
-    // dianggap staf -- hanya dipakai untuk izin yang sengaja dibuka untuk tamu di bawah.
+    // Staf = login email/password. Sesi anonim tidak pernah dihitung staf, walau Anonymous Auth suatu saat dinyalakan.
     function isStaf() {
       return request.auth != null && request.auth.token.firebase.sign_in_provider != 'anonymous';
     }
@@ -26,12 +24,10 @@ service cloud.firestore {
     }
 
     // Data tamu (nama, nomor HP, menu, DP). Halaman tamu reservasi.html membaca SATU dokumen berdasarkan ID acak (get);
-    // daftar/pencarian hanya untuk admin dan papan staf yang login (sesi anonim TERMASUK, dipakai fallback papan
-    // ds-information-board.html ketika boardReservations/Cloud Run mati karena billing -- lihat commit terkait).
-    // Menulis/mengubah/menghapus reservasi TETAP hanya staf sungguhan, sesi anonim tidak boleh.
+    // daftar/pencarian hanya untuk admin dan papan staf yang login. Ketersediaan publik lewat fungsi publicAvailability.
     match /reservations/{doc} {
       allow get: if true;
-      allow list: if request.auth != null;
+      allow list: if isStaf();
       allow write: if isStaf();
     }
 
@@ -42,14 +38,10 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
-    // Permintaan tamu: normalnya dibuat HANYA oleh fungsi submitReservation (Admin SDK, mengabaikan aturan ini).
-    // `allow create` untuk sesi anonim dibuka sementara sebagai fallback reservasimandiri.html ketika
-    // submitReservation/Cloud Run mati karena billing -- tamu tetap bisa kirim permintaan, status selalu "pending",
-    // ditinjau manual oleh staf di 5672231.html sebelum disetujui. Baca/ubah/hapus TETAP hanya staf (data tamu lain
-    // berisi nama & nomor HP, tidak untuk dibaca sesama tamu).
+    // Permintaan tamu: dibuat HANYA oleh fungsi submitReservation (Admin SDK, mengabaikan aturan ini).
     match /reservation_requests/{doc} {
       allow read: if isStaf();
-      allow create: if request.auth != null;
+      allow create: if false;
       allow update, delete: if isStaf();
     }
   }
