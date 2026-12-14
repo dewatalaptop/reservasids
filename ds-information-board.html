@@ -457,6 +457,40 @@
     #loader { position: fixed; top:0; left:0; width:100%; height:100%; background:white; z-index:3000; display:flex; justify-content:center; align-items:center; flex-direction:column; }
     .spinner { width: 40px; height: 40px; border: 4px solid #f3f3f3; border-top: 4px solid var(--primary); border-radius: 50%; animation: spin 0.8s linear infinite; margin-bottom: 10px;}
     @keyframes spin { to { transform: rotate(360deg); } }
+    /* ============ KASIR: tablet landscape / layar lebar ============
+       Kartu tamu disusun beberapa kolom (bukan satu kolom panjang) agar kasir tak perlu scroll jauh. */
+    #cashierContainer { display: grid; grid-template-columns: 1fr; gap: 14px; align-items: start; }
+    #cashierContainer > .cashier-card { margin-bottom: 0; }
+    #cashierContainer > .cashier-empty { grid-column: 1 / -1; }
+    @media (min-width: 700px) {
+      #cashierContainer { grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); }
+      .cashier-stats-row { grid-template-columns: repeat(4, 1fr); }
+    }
+    @media (min-width: 700px) and (orientation: landscape) {
+      #view-cashier .cashier-stats-row { margin-bottom: 10px !important; }
+      #view-cashier .stat-card { padding: 8px 5px; }
+      .cashier-card-header { padding: 10px 12px 8px; }
+      .cashier-hero { margin: 8px 12px 0; padding: 8px 10px; }
+      .hero-amount { font-size: 1.5rem; }
+      .cashier-breakdown, .cashier-menu-section { padding-left: 12px; padding-right: 12px; }
+      .cashier-menu-list { max-height: 150px; overflow-y: auto; padding-bottom: 8px; }
+      .cashier-breakdown { padding-top: 6px; }
+      .bd-row { padding-top: 2px; padding-bottom: 2px; }
+      .hero-progress-label { margin-top: 3px; }
+    }
+    /* header ringkas di tablet landscape (layar pendek): lebih banyak ruang untuk kartu */
+    @media (orientation: landscape) and (max-height: 900px) and (min-width: 700px) {
+      .top-bar { padding: 6px 15px; }
+      .brand h1 { font-size: 1rem; }
+      .date-nav-wrapper { padding: 6px 15px; }
+      .calendar-btn-group { height: 38px; }
+      .date-pill { min-width: 46px; height: 40px; }
+      .date-pill .num { font-size: 1.05rem; }
+      .nav-tabs { padding: 6px 15px; }
+      .nav-btn { padding: 6px 14px; }
+      .content-area { padding: 10px 15px; }
+    }
+
   </style>
 
 </head>
@@ -578,7 +612,7 @@
   </div>
   <div class="stat-card" style="border-top-color: var(--danger);">
     <div class="stat-val" id="cashierTotalSisa">Rp 0</div>
-    <div class="stat-label">Sisa Pelunasan</div>
+    <div class="stat-label" id="cashierSisaLabel">Sisa Pelunasan</div>
   </div>
 </div>
 
@@ -709,7 +743,16 @@
     const dp                = parseFloat(r.dp) || 0;
     const sisa              = totalSetelahPajak - dp;
 
-    return { subTotal, ppn, totalSetelahPajak, dp, sisa, menus };
+    // ✅ OTS = tamu memesan menu DI TEMPAT. Penandanya menu "OTS" / "Custom" berharga Rp0 (lihat reservasi-core.js),
+    // atau reservasi tanpa menu, atau tempat berisi "OTS". Totalnya belum bisa dihitung di sini, jadi reservasi OTS
+    // TIDAK PERNAH boleh dianggap lunas -- DP-nya dipotong dari tagihan akhir di tempat.
+    const daftar = (r.menus && r.menus.length) ? r.menus : (r.menu ? [{ name: r.menu }] : []);
+    const namaU  = m => String((m && m.name) || '').trim().toUpperCase();
+    const ots = daftar.length === 0 ||
+      daftar.some(m => namaU(m) === 'OTS' || (namaU(m) === 'CUSTOM' && !(typeof m.price === 'number' && m.price > 0))) ||
+      /\bOTS\b/i.test(String(r.tempat || ''));
+
+    return { subTotal, ppn, totalSetelahPajak, dp, sisa, menus, ots };
   }
 
   // ============================================================
@@ -1228,6 +1271,7 @@
     let grandTotalDp    = 0;
     let grandTotalOmzet = 0;
     let grandTotalSisa  = 0;
+    let jumlahOts       = 0;
 
     // Update jumlah reservasi
     document.getElementById('cashierTotalRes').innerText = data.length;
@@ -1261,14 +1305,18 @@
 
       grandTotalDp    += calc.dp;
       grandTotalOmzet += calc.totalSetelahPajak;
-      grandTotalSisa  += Math.max(0, calc.sisa);
+      if (calc.ots) jumlahOts++; else grandTotalSisa += Math.max(0, calc.sisa);
 
       // Status pembayaran
       let statusClass  = 'status-belum';
       let badgeClass   = 'badge-belum';
       let badgeLabel   = '<i class="fas fa-times-circle"></i> Belum DP';
       let statusKey    = 'belum';
-      if (calc.sisa <= 0) {
+      if (calc.ots) {
+        // OTS: tagihan akhir baru diketahui di tempat -> tidak pernah "LUNAS"
+        if (calc.dp > 0) { statusClass = 'status-dp'; badgeClass = 'badge-dp'; badgeLabel = '<i class="fas fa-clock"></i> DP ' + formatRupiah(calc.dp) + ' · OTS'; statusKey = 'dp'; }
+        else { badgeLabel = '<i class="fas fa-times-circle"></i> Belum DP · OTS'; }
+      } else if (calc.sisa <= 0) {
         statusClass = 'status-lunas';
         badgeClass  = 'badge-lunas';
         badgeLabel  = '<i class="fas fa-check-circle"></i> LUNAS';
@@ -1319,17 +1367,30 @@
       // -- "tamu ini harus bayar berapa SEKARANG?" -- tanpa perlu menghitung manual
       // dari Sub-Total/PPN/DP sendiri.
       let heroHtml = '';
-      if (!hasPrice) {
+      if (calc.ots) {
+        heroHtml = calc.dp > 0
+          ? '<div class="cashier-hero hero-dp">' +
+              '<span class="hero-label"><i class="fas fa-concierge-bell"></i> Pesan di Tempat (OTS) — DP Sudah Masuk</span>' +
+              '<span class="hero-amount">' + formatRupiah(calc.dp) + '</span>' +
+              '<span class="hero-progress-label"><b>Belum lunas.</b> Tagihan akhir = semua pesanan di tempat + PPN 10%, lalu <b>dikurangi DP ' + formatRupiah(calc.dp) + '</b>.</span>' +
+            '</div>'
+          : '<div class="cashier-hero hero-belum">' +
+              '<span class="hero-label"><i class="fas fa-concierge-bell"></i> Pesan di Tempat (OTS) — Belum DP</span>' +
+              '<span class="hero-amount" style="font-size:1.2rem;">Tagih penuh sesuai pesanan di tempat</span>' +
+            '</div>';
+      } else if (!hasPrice) {
         heroHtml =
           '<div class="cashier-hero hero-belum">' +
             '<span class="hero-label"><i class="fas fa-exclamation-circle"></i> Harga Belum Diketahui</span>' +
             '<span class="hero-amount" style="font-size:1rem;">Cek manual ke admin/dapur</span>' +
+            (calc.dp > 0 ? '<span class="hero-progress-label">DP sudah masuk: <b>' + formatRupiah(calc.dp) + '</b> (potong dari tagihan)</span>' : '') +
           '</div>';
       } else if (calc.sisa <= 0) {
         heroHtml =
           '<div class="cashier-hero hero-lunas">' +
             '<span class="hero-label"><i class="fas fa-check-circle"></i> Status Pembayaran</span>' +
             '<span class="hero-amount">LUNAS — Tidak Ada Tagihan</span>' +
+            (calc.sisa < 0 ? '<span class="hero-progress-label">DP ' + formatRupiah(calc.dp) + ' lebih ' + formatRupiah(-calc.sisa) + ' dari total ' + formatRupiah(calc.totalSetelahPajak) + ' — cek ke admin.</span>' : '') +
           '</div>';
       } else {
         const progressPct = calc.totalSetelahPajak > 0
@@ -1365,7 +1426,13 @@
           heroHtml +
 
           // BREAKDOWN (alur hitungan, dibaca dari atas ke bawah)
-          (hasPrice ?
+          (calc.ots ?
+            '<div class="cashier-breakdown">' +
+              (hasPrice ? '<div class="bd-row"><span>Menu yang sudah dipesan</span><span class="bd-val">' + formatRupiah(calc.subTotal) + ' + PPN</span></div>' : '') +
+              '<div class="bd-row bd-dp"><span>DP Sudah Masuk</span><span class="bd-val">' + (calc.dp > 0 ? '- ' + formatRupiah(calc.dp) : 'Belum ada') + '</span></div>' +
+              '<div class="bd-row bd-total"><span>Sisa Tagihan</span><span class="billing-val sisa-val">Dihitung di tempat</span></div>' +
+            '</div>'
+          : hasPrice ?
             '<div class="cashier-breakdown">' +
               '<div class="bd-row"><span>Sub-Total Menu</span><span class="bd-val">' + formatRupiah(calc.subTotal) + '</span></div>' +
               '<div class="bd-row"><span>PPN 10%</span><span class="bd-val">+ ' + formatRupiah(calc.ppn) + '</span></div>' +
@@ -1404,6 +1471,8 @@
     document.getElementById('cashierTotalDp').innerText    = formatRupiah(grandTotalDp);
     document.getElementById('cashierTotalOmzet').innerText = formatRupiah(grandTotalOmzet);
     document.getElementById('cashierTotalSisa').innerText  = formatRupiah(grandTotalSisa);
+    const sisaLabelEl = document.getElementById('cashierSisaLabel');
+    if (sisaLabelEl) sisaLabelEl.textContent = jumlahOts ? 'Sisa Pelunasan + ' + jumlahOts + ' OTS (di tempat)' : 'Sisa Pelunasan';
   }
 
   // ============================================================
