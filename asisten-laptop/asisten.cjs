@@ -133,8 +133,13 @@ function pantau() {
 // Chat Asisten Reservasi: server menulis pekerjaan ke KOLEKSI_CHAT, kita balas teks mentah Claude (JSON) di hasil.teks.
 const sedangChat = new Set();
 let jumlahChat = 0, totalChatMs = 0;
+// Paling banyak 4 chat dikerjakan bersamaan (RAM laptop 8 GB; tiap proses Claude ~200 MB). Lebih dari itu langsung
+// ditolak "sibuk" supaya server segera memakai cadangan Gemini, bukan menunggu sampai batas waktu.
+const MAKS_CHAT_SERENTAK = 4;
 async function kerjakanChat(doc) {
-  if (sedangChat.has(doc.id)) return; sedangChat.add(doc.id);
+  if (sedangChat.has(doc.id)) return;
+  if (sedangChat.size >= MAKS_CHAT_SERENTAK) { log("CHAT SIBUK -> cadangan"); await doc.ref.update({ status: "gagal", galat: "laptop sibuk" }).catch(() => {}); return; }
+  sedangChat.add(doc.id);
   const d = doc.data(), t0 = Date.now();
   try {
     const teks = await tanyaClaude(poolChat, String(d.user || "").slice(0, 30000), BATAS_CHAT_MS);

@@ -727,12 +727,10 @@ exports.bersihkanAsisten = onSchedule(
     const hari = 24 * 3600 * 1000;
     const hapus = async (snap) => { if (snap.empty) return 0; const b = db.batch(); snap.docs.forEach((x) => b.delete(x.ref)); await b.commit(); return snap.size; };
     const sesi = await hapus(await db.collection("asisten_sesi").where("terakhir", "<=", admin.firestore.Timestamp.fromMillis(Date.now() - 30 * hari)).limit(400).get());
-    // Satu filter saja (dua filter berbeda field butuh indeks gabungan); status disaring di kode.
-    const lama = await db.collection("asisten_eskalasi").where("createdAt", "<=", admin.firestore.Timestamp.fromMillis(Date.now() - 90 * hari)).limit(400).get();
-    const selesaiDocs = lama.docs.filter((x) => x.get("status") === "selesai");
-    let selesai = 0;
-    if (selesaiDocs.length) { const b = db.batch(); selesaiDocs.forEach((x) => b.delete(x.ref)); await b.commit(); selesai = selesaiDocs.length; }
-    logger.info(`bersihkanAsisten: ${sesi} sesi, ${selesai} pesan selesai dihapus`);
+    // Pesan terusan (berisi nama + nomor WhatsApp tamu) dihapus setelah 90 hari, sudah ditangani atau belum,
+    // supaya data pribadi tidak tersimpan selamanya bila admin lupa menandai.
+    const terusan = await hapus(await db.collection("asisten_eskalasi").where("createdAt", "<=", admin.firestore.Timestamp.fromMillis(Date.now() - 90 * hari)).limit(400).get());
+    logger.info(`bersihkanAsisten: ${sesi} sesi, ${terusan} pesan terusan dihapus`);
   }
 );
 

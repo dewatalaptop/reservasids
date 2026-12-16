@@ -12,7 +12,7 @@
 //  - Alat ketersediaan hanya mengembalikan nama tempat + sisa kursi, TIDAK pernah data tamu.
 //  - Panggilan AI lewat callAiWithFallback (Gemini -> z.ai) milik index.js, disuntik lewat deps supaya bisa dites.
 
-const { sisaKapasitas, cekAturanTempat, isIsoDate, todayWIB, addDays, bersihkanTeks, isCancelled, normalizePhone, isValidPhone } = require("./submit");
+const { sisaKapasitas, cekAturanTempat, isIsoDate, todayWIB, addDays, bersihkanTeks, isCancelled, normalizePhone } = require("./submit");
 
 const URL_FORM = "www.dolansawah.my.id/reservasimandiri.html";
 const URL_WA = "https://wa.me/6281391414626"; // nomor publik di index.html; pemilik perlu memastikan ini nomor WhatsApp Bisnis yang dipakai admin
@@ -21,6 +21,7 @@ const MAKS_PESAN = 14;
 const MAKS_PANJANG_PESAN = 700;
 const MAKS_PUTARAN_ALAT = 3;
 const BATAS_PER_JAM_PER_IP = 60;
+const ANGGARAN_MS = 48000; // fungsi dibatasi 60 dtk, halaman menunggu 55 dtk: jawaban harus keluar sebelum itu
 
 const HARI = ["Minggu", "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu"];
 const BULAN = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"];
@@ -375,21 +376,36 @@ async function alatCekKetersediaan(db, katalog, args, now) {
   };
 }
 
+// Satu tamu = satu kartu "Perlu dibalas". Bila tamu yang sama sudah punya kartu terbuka, kartu itu diperbarui
+// (ringkasan ditambah, percakapan disegarkan) alih-alih membuat kartu baru. Mengembalikan baru=true hanya untuk kartu baru
+// (hanya kartu baru yang memicu notifikasi push, supaya admin tidak dibanjiri).
 async function alatTeruskan(db, admin, args, pesanTerakhir, ipHash, sid, kontak) {
   const ringkasan = bersihkanTeks(args.ringkasan, 400);
   if (!ringkasan) return { error: "Ringkasan kosong." };
+  const percakapan = pesanTerakhir.slice(-8).map((m) => ({ role: m.role, content: bersihkanTeks(m.content, 500) }));
+  if (sid) {
+    const ada = await db.collection("asisten_eskalasi").where("sessionId", "==", sid).get();
+    const terbuka = ada.docs.find((d) => (d.get("status") || "baru") === "baru");
+    if (terbuka) {
+      const lama = String(terbuka.get("ringkasan") || "");
+      const gabung = lama.includes(ringkasan) ? lama : bersihkanTeks(lama + " | " + ringkasan, 900);
+      await terbuka.ref.update({ ringkasan: gabung, percakapan, diperbarui: admin.firestore.FieldValue.serverTimestamp(), jumlahTerusan: admin.firestore.FieldValue.increment(1) });
+      return { ok: true, baru: false, catatan: "Tambahan ini sudah digabung ke pesan tamu yang sedang menunggu tim. Beritahu tamu bahwa tim membalas pada jam kerja (09.00-16.00 WIB) via WhatsApp." };
+    }
+  }
   await db.collection("asisten_eskalasi").add({
     ringkasan,
     nama: (kontak && kontak.nama) || bersihkanTeks(args.nama, 80),
     nomorWa: (kontak && kontak.nomorWa) || normalizePhone(bersihkanTeks(args.nomor_wa, 20)),
-    percakapan: pesanTerakhir.slice(-8).map((m) => ({ role: m.role, content: bersihkanTeks(m.content, 500) })),
+    percakapan,
+    jumlahTerusan: 1,
     status: "baru",
     via: "Asisten Web",
     ipHash,
     sessionId: sid || "",
     createdAt: admin.firestore.FieldValue.serverTimestamp()
   });
-  return { ok: true, catatan: "Sudah diteruskan ke tim. Beritahu tamu bahwa tim membalas pada jam kerja (09.00-16.00 WIB) via WhatsApp." };
+  return { ok: true, baru: true, catatan: "Sudah diteruskan ke tim. Beritahu tamu bahwa tim membalas pada jam kerja (09.00-16.00 WIB) via WhatsApp." };
 }
 
 // ---------- Jalur laptop ----------
@@ -449,6 +465,14 @@ function hitungTahap({ lama, diteruskan, cek, tampil, form, jumlahPesan }) {
   return Math.max(lama || 1, t);
 }
 
+// Nama tamu ikut masuk ke prompt AI: hanya huruf, spasi, titik, apostrof, dan tanda hubung (mencegah instruksi
+// disisipkan lewat kolom nama), paling panjang 40 karakter.
+function namaAman(v) {
+  return bersihkanTeks(String(v == null ? "" : v).replace(/[^\p{L}\p{M} .'-]/gu, " "), 40);
+}
+// Nomor WhatsApp seluler Indonesia: 628 + 7-11 digit (sama dengan pemeriksaan di asisten.html).
+function hpWaValid(p) { return /^628\d{7,11}$/.test(String(p || "")); }
+
 // ---------- Sesi per perangkat ----------
 const SID_OK = /^[A-Za-z0-9-]{16,64}$/;
 const MAKS_RIWAYAT_TERSIMPAN = 30;
@@ -465,7 +489,7 @@ function jalankanAlat(db, admin, katalog, nama, args, riwayat, sid, ipHash, now,
       if (nama === "tampilkan") { const h = alatTampilkan(konten, katalog, args, ctx); if (h && h.ok) ctx.tampil.add(String(args.topik)); return h; }
       if (nama === "teruskan_ke_tim") {
         const h = await alatTeruskan(db, admin, args, riwayat, ipHash, sid, ctx.kontak);
-        if (h && h.ok && notifikasi) { try { await notifikasi({ nama: (ctx.kontak && ctx.kontak.nama) || args.nama, ringkasan: args.ringkasan }); } catch (e) { /* push tidak boleh menggagalkan jawaban */ } }
+        if (h && h.ok && h.baru && notifikasi) { try { await notifikasi({ nama: (ctx.kontak && ctx.kontak.nama) || args.nama, ringkasan: args.ringkasan }); } catch (e) { /* push tidak boleh menggagalkan jawaban */ } }
         return h;
       }
       return { error: "Alat tidak dikenal." };
@@ -508,7 +532,9 @@ function buatHandler(deps) {
     const tamu = ctx.kontak;
     const hasilAlat = [];
     for (let putaran = 0; putaran <= MAKS_PUTARAN_ALAT; putaran++) {
-      const teks = await kirimLaptop(db, pesanLaptopChat(katalog, riwayat, hasilAlat, now(), konten, tamu), putaran === 0 ? 12000 : 10000);
+      const tunggu = Math.min(putaran === 0 ? 14000 : 13000, ctx.sisa() - 20000); // sisakan waktu untuk cadangan Gemini
+      if (tunggu < 4000) throw new Error("waktu laptop habis");
+      const teks = await kirimLaptop(db, pesanLaptopChat(katalog, riwayat, hasilAlat, now(), konten, tamu), tunggu);
       const j = bacaBalasanLaptop(teks);
       if (!j) throw new Error("balasan laptop bukan JSON: " + String(teks).slice(0, 80));
       if (typeof j.balas === "string" && j.balas.trim()) return j.balas.trim();
@@ -527,7 +553,10 @@ function buatHandler(deps) {
     for (let putaran = 0; putaran <= MAKS_PUTARAN_ALAT; putaran++) {
       const body = { messages: pesan, temperature: 0.3, max_tokens: 700, reasoning_effort: "low" };
       if (putaran < MAKS_PUTARAN_ALAT) body.tools = ALAT;
-      const { ok, data } = await callAi(body, { geminiMs: 16000, zaiMs: 16000 });
+      const sisa = ctx.sisa();
+      if (sisa < 6000) throw new Error("waktu habis");
+      const per = Math.min(16000, Math.floor((sisa - 1000) / 2));
+      const { ok, data } = await callAi(body, { geminiMs: per, zaiMs: per });
       const msg = ok && data && data.choices && data.choices[0] && data.choices[0].message;
       if (!msg) throw new Error("AI tidak menjawab");
       const panggilan = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
@@ -554,8 +583,9 @@ function buatHandler(deps) {
     const pesanBaru = bersihkanTeks(req.body && req.body.message, MAKS_PANJANG_PESAN);
     if (!SID_OK.test(sid) || !pesanBaru) { res.status(400).json({ error: "Permintaan tidak valid." }); return; }
     const kIn = (req.body && req.body.kontak) || {};
-    const kNama = bersihkanTeks(kIn.nama, 60);
+    const kNama = namaAman(kIn.nama);
     const kHp = normalizePhone(kIn.nomorWa);
+    const pesanId = /^[A-Za-z0-9-]{8,64}$/.test(String((req.body && req.body.pesanId) || "")) ? String(req.body.pesanId) : "";
 
     const t0 = now();
     const db = admin.firestore();
@@ -581,18 +611,22 @@ function buatHandler(deps) {
       }
     } catch (e) { logger.warn("asisten: sesi gagal dibaca:", e && e.message); }
     // Kontak wajib: setiap percakapan harus punya nomor WhatsApp supaya admin bisa melanjutkannya. Nilai baru yang valid menggantikan yang lama.
-    const kontak = kNama && isValidPhone(kHp) ? { nama: kNama, nomorWa: kHp } : (sesiLama && sesiLama.nomorWa && isValidPhone(sesiLama.nomorWa) ? { nama: sesiLama.nama || "", nomorWa: sesiLama.nomorWa } : null);
+    const kontak = kNama.length >= 2 && hpWaValid(kHp) ? { nama: kNama, nomorWa: kHp } : (sesiLama && hpWaValid(sesiLama.nomorWa) ? { nama: sesiLama.nama || "", nomorWa: sesiLama.nomorWa } : null);
     if (!kontak) { res.status(400).json({ error: "kontak", code: "kontak", reply: "Mohon isi nama dan nomor WhatsApp yang valid dulu ya kak, supaya tim kami bisa melanjutkan percakapan bila perlu 🙏" }); return; }
+    if (pesanId && sesiLama && sesiLama.idTerakhir === pesanId && sesiLama.balasanTerakhir) {
+      res.status(200).json({ ...sesiLama.balasanTerakhir, ulang: true, whatsapp: URL_WA, form: "https://" + URL_FORM });
+      return;
+    }
     const riwayat = [...tersimpan, { role: "user", content: pesanBaru }].slice(-MAKS_RIWAYAT_KE_AI);
     while (riwayat.length && riwayat[0].role !== "user") riwayat.shift();
 
-    const ctx = { sid, ipHash, diteruskan: false, media: [], tautan: [], tampil: new Set(), cek: null, kontak };
+    const ctx = { sid, ipHash, diteruskan: false, media: [], tautan: [], tampil: new Set(), cek: null, kontak, sisa: () => ANGGARAN_MS - (now() - t0) };
     let balasan = null, lewat = "", galat = false;
     try {
       const [katalog, konten] = await Promise.all([ambilKatalog(db), ambilKonten()]);
       if (await adaLaptop(db, now())) {
         try { balasan = await giliranLaptop(db, katalog, riwayat, ctx, konten); lewat = "laptop"; }
-        catch (e) { logger.warn("asisten: jalur laptop gagal, pakai Gemini:", e && e.message); ctx.diteruskan = ctx.diteruskan; }
+        catch (e) { logger.warn("asisten: jalur laptop gagal, pakai Gemini:", e && e.message); }
       }
       if (balasan == null) { balasan = await giliranGemini(db, katalog, riwayat, ctx, konten); lewat = "gemini"; }
     } catch (err) {
@@ -601,12 +635,12 @@ function buatHandler(deps) {
       balasan = `Maaf kak, asisten kami sedang kendala. Silakan isi form reservasi di ${URL_FORM} atau hubungi tim kami lewat WhatsApp pada jam kerja (09.00-16.00 WIB) 🙏`;
     }
 
-    if (!galat && bohongTeruskan(balasan, ctx.diteruskan)) {
+    if (!galat && !(sesiLama && sesiLama.diteruskan) && bohongTeruskan(balasan, ctx.diteruskan)) {
       try {
         const terakhirTamu = riwayat.filter((m) => m.role === "user").slice(-1)[0];
         const ring = "Otomatis (bot menjanjikan meneruskan): " + bersihkanTeks(terakhirTamu && terakhirTamu.content, 300);
         const h = await alatTeruskan(db, admin, { ringkasan: ring }, riwayat, ipHash, sid, kontak);
-        if (h && h.ok) { ctx.diteruskan = true; if (notifikasi) { try { await notifikasi({ nama: kontak.nama, ringkasan: ring }); } catch (e) { /* abaikan */ } } }
+        if (h && h.ok) { ctx.diteruskan = true; if (h.baru && notifikasi) { try { await notifikasi({ nama: kontak.nama, ringkasan: ring }); } catch (e) { /* abaikan */ } } }
       } catch (e) { logger.warn("asisten: penjaga teruskan gagal:", e && e.message); }
     }
 
@@ -617,6 +651,7 @@ function buatHandler(deps) {
         const tahap = hitungTahap({ lama: (sesiLama && sesiLama.tahap) || 1, diteruskan: ctx.diteruskan || !!(sesiLama && sesiLama.diteruskan), cek: !!(ctx.cek || (sesiLama && sesiLama.minat)), tampil: ctx.tampil.size > 0 || !!(sesiLama && sesiLama.lihat && sesiLama.lihat.length), form: balasan.includes("reservasimandiri") || (sesiLama && sesiLama.tahap >= 4), jumlahPesan });
         const data = { pesan: baru, terakhir: admin.firestore.FieldValue.serverTimestamp(), lewat, ms: now() - t0, nama: kontak.nama, nomorWa: kontak.nomorWa, jumlahPesan, tahap, diteruskan: ctx.diteruskan || !!(sesiLama && sesiLama.diteruskan) };
         if (!sesiLama) data.mulai = admin.firestore.FieldValue.serverTimestamp();
+        if (pesanId) { data.idTerakhir = pesanId; data.balasanTerakhir = { reply: balasan, diteruskan: ctx.diteruskan, media: ctx.media, tautan: ctx.tautan, galat: false, lewat }; }
         if (ctx.cek) data.minat = ctx.cek;
         if (ctx.tampil.size) data.lihat = [...new Set([...((sesiLama && sesiLama.lihat) || []), ...ctx.tampil])];
         await refSesi.set(data, { merge: true });
@@ -626,4 +661,4 @@ function buatHandler(deps) {
   };
 }
 
-module.exports = { bohongTeruskan, hitungTahap, muatKontenSitus, rapikanKonten, alatTampilkan, teksKonten, buatHandler, buatSystemPrompt, PROMPT_LAPTOP_CHAT, pesanLaptopChat, bacaBalasanLaptop, muatKatalog, alatCekKetersediaan, dalamJamKerja, ALAT, URL_FORM, URL_WA, SID_OK };
+module.exports = { namaAman, hpWaValid, bohongTeruskan, hitungTahap, muatKontenSitus, rapikanKonten, alatTampilkan, teksKonten, buatHandler, buatSystemPrompt, PROMPT_LAPTOP_CHAT, pesanLaptopChat, bacaBalasanLaptop, muatKatalog, alatCekKetersediaan, dalamJamKerja, ALAT, URL_FORM, URL_WA, SID_OK };
