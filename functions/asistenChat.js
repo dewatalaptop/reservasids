@@ -37,6 +37,8 @@ PERATURAN RESERVASI (resmi, dari halaman konfirmasi tamu):
 
 KETENTUAN YANG ADMIN SAMPAIKAN DI CHAT:
 - DP minimal 50% dari total tagihan. DP paling lambat H-3 sebelum acara. Perubahan jumlah peserta (revisi) paling lambat H-2.
+- Pemesanan menu reservasi (paket prasmanan) paling lambat H-3 sebelum acara. Batas per paket lain mengikuti keterangan di KONTEN SITUS UTAMA (mis. Kembulan H-1, Ingkung H-2, Rantang bisa dadakan jam 06.00-10.00).
+- Kasus MENDESAK (lewat batas H-3/H-2, atau acara sangat dekat): jangan menolak mentah-mentah dan jangan menjanjikan. Katakan bahwa admin akan membantu pada jam kerja (09.00-16.00 WIB), minta nama dan nomor WhatsApp, lalu panggil teruskan_ke_tim dengan ringkasan yang menyebut bahwa ini mendesak.
 - Harga paket belum termasuk PPN 10%; total tagihan = subtotal + PPN 10%.
 - Sebelum DP diterima, tempat BELUM terjamin dan masih bisa dipesan orang lain. Jangan pernah menjanjikan tempat aman.
 - Menu prasmanan (ditata di tempat) minimal 20 porsi. Di bawah 20 porsi tidak bisa prasmanan.
