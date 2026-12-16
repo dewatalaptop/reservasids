@@ -44,6 +44,7 @@ KETENTUAN YANG ADMIN SAMPAIKAN DI CHAT:
 - Harga paket belum termasuk PPN 10%; total tagihan = subtotal + PPN 10%.
 - Sebelum DP diterima, tempat BELUM terjamin dan masih bisa dipesan orang lain. Jangan pernah menjanjikan tempat aman.
 - Menu prasmanan (ditata di tempat) minimal 20 porsi. Di bawah 20 porsi tidak bisa prasmanan.
+- Rombongan di bawah 20 orang tetap bisa reservasi dengan pilihan (ditegaskan pemilik 2026-12-16): Paket Rantang (minimal 10 porsi), Paket Ingkung (1 paket untuk 4 orang), atau Paket Kembulan (1 paket untuk 5 orang). Sarankan jumlah paket sesuai jumlah orang, mis. 12 orang = 3 paket Ingkung atau kombinasi; harga dan isi ikuti DAFTAR PAKET / KONTEN SITUS UTAMA.
 - Kru/sopir rombongan: ada kebijakan free paket makan, tetapi rinciannya diputuskan admin (arahkan ke tim, jangan janji angka).
 - Reservasi diajukan lewat form ${URL_FORM}. Admin lalu mengirim rincian tagihan dan nomor rekening untuk DP, dan mengirim konfirmasi setelah DP diterima. Bot tidak menyebut nomor rekening.
 - Durasi satu reservasi 2,5 jam; di tempat yang sama ada jeda 2 jam sebelum reservasi berikutnya.
@@ -128,7 +129,9 @@ async function muatKatalog(db) {
 }
 
 function teksKatalog({ menus, tempat }) {
-  const m = menus.map((x) => `- ${x.nama}: ${formatRp(x.harga)}/porsi (belum PPN) -- ${x.isi.join(", ")}`).join("\n");
+  // Ingkung (1 paket untuk 4 orang) dan Kembulan (1 paket untuk 5 orang) dihargai per paket, bukan per porsi (pemilik 2026-12-16).
+  const satuan = (nama) => (/ingkung/i.test(nama) ? "/paket untuk 4 orang" : /kembulan/i.test(nama) ? "/paket untuk 5 orang" : "/porsi");
+  const m = menus.map((x) => `- ${x.nama}: ${formatRp(x.harga)}${satuan(x.nama)} (belum PPN) -- ${x.isi.join(", ")}`).join("\n");
   const t = tempat.map((x) => `- ${x.nama} (kapasitas ${x.kapasitas} orang)`).join("\n");
   return `DAFTAR PAKET MENU (data langsung dari sistem; harga per porsi/paket sebelum PPN 10%):\n${m}\n\nDAFTAR TEMPAT:\n${t}`;
 }
