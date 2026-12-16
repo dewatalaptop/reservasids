@@ -37,6 +37,7 @@ PERATURAN RESERVASI (resmi, dari halaman konfirmasi tamu):
 - Jumlah menu disajikan sesuai pesanan; komplain jumlah setelah menu dikonsumsi tidak dapat diklaim. Petugas boleh diminta menghitung ulang atau membantu pengambilan prasmanan.
 
 KETENTUAN YANG ADMIN SAMPAIKAN DI CHAT:
+- Reservasi diajukan paling lambat H-3 sebelum acara (ditegaskan pemilik 2026-12-16; bukan H-2). Lewat dari itu = kasus MENDESAK di bawah.
 - DP minimal 50% dari total tagihan. DP paling lambat H-3 sebelum acara. Perubahan jumlah peserta (revisi) paling lambat H-2.
 - Pemesanan menu reservasi (paket prasmanan) paling lambat H-3 sebelum acara. Batas per paket lain mengikuti keterangan di KONTEN SITUS UTAMA (mis. Kembulan H-1, Ingkung H-2, Rantang bisa dadakan jam 06.00-10.00).
 - Kasus MENDESAK (lewat batas H-3/H-2, atau acara sangat dekat): jangan menolak mentah-mentah dan jangan menjanjikan. Katakan bahwa admin akan membantu pada jam kerja (09.00-16.00 WIB) lewat WhatsApp ke nomor yang sudah tamu isi, lalu panggil teruskan_ke_tim dengan ringkasan yang menyebut bahwa ini mendesak.
