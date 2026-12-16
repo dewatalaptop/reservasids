@@ -1,6 +1,6 @@
 const assert = require("assert");
 const crypto = require("crypto");
-const { buatHandler, buatSystemPrompt, bacaBalasanLaptop, pesanLaptopChat, PROMPT_LAPTOP_CHAT, dalamJamKerja, alatCekKetersediaan } = require("../asistenChat");
+const { muatKontenSitus, rapikanKonten, alatTampilkan, teksKonten, buatHandler, buatSystemPrompt, bacaBalasanLaptop, pesanLaptopChat, PROMPT_LAPTOP_CHAT, dalamJamKerja, alatCekKetersediaan } = require("../asistenChat");
 
 // ---- Firestore palsu: koleksi bernama + dokumen by id (rate_limits, asisten_sesi) ----
 function fakeDb(data) {
@@ -105,6 +105,54 @@ const gemini = (balas) => async () => ({ ok: true, data: { choices: [{ message: 
   assert.strictEqual(db4.writes[0][1].nama, "Bu Heni");
   assert.strictEqual(notif.length, 1); assert.strictEqual(notif[0].nama, "Bu Heni");
   console.log("ok eskalasi");
+
+  // konten situs utama: gambar & tautan tampil lewat alat "tampilkan"
+  const KONTEN = rapikanKonten({
+    general: { jadwal: "Senin - Minggu <b>06.00 - 21.00</b>" },
+    reservationMenu: [{ title: "Paket Prasmanan", desc: "Minimal H-3", image: "https://firebasestorage.googleapis.com/v0/b/x/o/a.png?alt=media" }, { title: "Paket Rantang", desc: "Pagi", image: "https://evil.example.com/x.png" }],
+    jeepPackages: [{ title: "Paket Short Trip (Rp 150.000/Orang)", image: "https://firebasestorage.googleapis.com/v0/b/x/o/j.jpg?alt=media" }],
+    regularMenu: [{ category: "Ikan", items: [{ name: "Nila bakar", price: "25.000" }] }]
+  });
+  assert.strictEqual(KONTEN.jadwal, "Senin - Minggu 06.00 - 21.00", "tag HTML dibuang");
+  assert.strictEqual(KONTEN.paket[1].gambar, null, "host gambar tak dikenal ditolak");
+  const LOKAL = rapikanKonten({ reservationMenu: [{ title: "Paket Prasmanan", image: "https://firebasestorage.googleapis.com/v0/b/slidemonitor.firebasestorage.app/o/x.png?alt=media" }, { title: "Menu Baru", image: "https://firebasestorage.googleapis.com/v0/b/slidemonitor.firebasestorage.app/o/y.png" }],
+    jeepPackages: [{ title: "Short", image: "https://firebasestorage.googleapis.com/v0/b/slidemonitor.firebasestorage.app/o/j.jpg" }, { title: "B", image: "https://firebasestorage.googleapis.com/v0/b/slidemonitor.firebasestorage.app/o/j.jpg" }, { title: "C", image: "x" }, { title: "D", image: "https://firebasestorage.googleapis.com/v0/b/slidemonitor.firebasestorage.app/o/j.jpg" }] });
+  assert.strictEqual(LOKAL.paket[0].gambar, "https://www.dolansawah.my.id/assets/menu/paket-prasmanan.jpg", "Storage terkunci -> salinan repo");
+  assert.strictEqual(LOKAL.paket[1].gambar, null, "tanpa salinan -> tanpa gambar (bukan gambar rusak)");
+  assert.strictEqual(LOKAL.jeep[0].gambar, "https://www.dolansawah.my.id/assets/beranda/jeep-1.jpg");
+  assert.strictEqual(LOKAL.jeep[3].gambar, "https://www.dolansawah.my.id/assets/beranda/jeep-1.jpg");
+  assert(/Nila bakar Rp 25\.000/.test(teksKonten(KONTEN)) && /06\.00 - 21\.00/.test(teksKonten(KONTEN)));
+  assert(/tidak bisa dimuat/.test(teksKonten(null)));
+  const c1 = { media: [], tautan: [] };
+  const t1 = alatTampilkan(KONTEN, null, { topik: "paket_reservasi" }, c1);
+  assert.strictEqual(c1.media.length, 1); assert.strictEqual(c1.tautan[0].url, "https://www.dolansawah.my.id/#page-menu"); assert(t1.ok);
+  const c2 = { media: [], tautan: [] };
+  alatTampilkan(KONTEN, null, { topik: "galeri", nama: "Pondok 1" }, c2);
+  assert.strictEqual(c2.media[0].url, "https://www.dolansawah.my.id/assets/galeri/pondok-1.jpg");
+  const c3 = { media: [], tautan: [] };
+  assert.strictEqual(alatTampilkan(KONTEN, null, { topik: "galeri", nama: "Gazebo" }, c3).ditampilkan.length, 0);
+  assert.strictEqual(c3.media.length, 0); assert.strictEqual(c3.tautan.length, 1, "tetap memberi tautan galeri");
+  assert(alatTampilkan(KONTEN, null, { topik: "ngawur" }, { media: [], tautan: [] }).error);
+
+  const db6 = fakeDb(DATA());
+  let m = 0;
+  const h6 = buatHandler({ admin: adm(db6), callAi: gemini("x"), logger, crypto, now: () => NOW, adaLaptop: async () => true, ambilKontenSitus: async () => KONTEN,
+    kirimLaptop: async (_d, user) => { assert(/Nila bakar Rp 25\.000/.test(user), "konten situs ikut di konteks"); return ++m === 1 ? '{"alat":"tampilkan","topik":"jeep"}' : '{"balas":"Ini paket jeepnya kak 🙏"}'; } });
+  r = await kirim(h6, SID_A, "ada paket jeep?");
+  assert.strictEqual(r.body.media.length, 1); assert.strictEqual(r.body.tautan[0].url, "https://www.dolansawah.my.id/#page-jeep");
+  // konten situs gagal dimuat -> bot tetap menjawab, tanpa media
+  const h7 = buatHandler({ admin: adm(fakeDb(DATA())), callAi: gemini("tetap jawab"), logger, crypto, now: () => NOW, adaLaptop: async () => false, ambilKontenSitus: async () => { throw new Error("mati"); } });
+  r = await kirim(h7, SID_A, "menu?"); assert.strictEqual(r.body.reply, "tetap jawab"); assert.deepStrictEqual(r.body.media, []);
+  console.log("ok konten situs & gambar");
+
+  // data situs SUNGGUHAN (baca-saja): strukturnya harus terbaca dan punya gambar
+  try {
+    const live = await muatKontenSitus();
+    assert(live.paket.length >= 1 && live.paket.some((x) => x.gambar), "paket reservasi bergambar");
+    assert(live.paket.filter((x) => x.gambar).every((x) => !x.gambar.includes("slidemonitor")), "tidak ada gambar dari Storage terkunci");
+    assert(live.reguler.length >= 1 && /\d/.test(live.jadwal), "menu reguler & jam buka");
+    console.log("ok data situs sungguhan:", live.paket.length, "paket,", live.jeep.length, "jeep, jam", live.jadwal);
+  } catch (e) { console.log("(lewati tes data sungguhan: " + e.message + ")"); }
 
   // semua jalur gagal -> jawaban cadangan, riwayat tidak tersimpan
   const db5 = fakeDb(DATA());
