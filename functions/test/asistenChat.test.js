@@ -188,6 +188,18 @@ const gemini = (balas) => async () => ({ ok: true, data: { choices: [{ message: 
     assert.strictEqual(r.body.lewat, "gemini"); assert(opsi[0].geminiMs + opsi[0].zaiMs <= 48000 - 12000, "sisa waktu dibagi untuk Gemini + z.ai"); }
   console.log("ok kontak ketat, satu kartu per tamu, idempoten, batas waktu");
 
+  // Storage slidemonitor / Firebase Storage tidak pernah dipakai
+  { const k = rapikanKonten({ reservationMenu: [
+      { title: "Paket Prasmanan", image: "https://firebasestorage.googleapis.com/v0/b/slidemonitor.firebasestorage.app/o/a.jpg" },
+      { title: "Paket Baru", image: "https://firebasestorage.googleapis.com/v0/b/slidemonitor.appspot.com/o/b.jpg" },
+      { title: "Paket Awan", image: "https://res.cloudinary.com/x/image/upload/c.jpg" }],
+    jeepPackages: [{ title: "Jeep 1", image: "https://firebasestorage.googleapis.com/v0/b/lain/o/j.jpg" }] });
+    assert.strictEqual(k.paket[0].gambar, "https://www.dolansawah.my.id/assets/menu/paket-prasmanan.jpg");
+    assert.strictEqual(k.paket[1].gambar, null, "tanpa salinan lokal -> tidak ada gambar, bukan Storage");
+    assert.strictEqual(k.paket[2].gambar, "https://res.cloudinary.com/x/image/upload/c.jpg");
+    assert.strictEqual(k.jeep[0].gambar, "https://www.dolansawah.my.id/assets/beranda/jeep-1.jpg");
+    console.log("ok tanpa Storage slidemonitor"); }
+
   // konten situs utama: gambar & tautan tampil lewat alat "tampilkan"
   const KONTEN = rapikanKonten({
     general: { jadwal: "Senin - Minggu <b>06.00 - 21.00</b>" },
@@ -196,7 +208,8 @@ const gemini = (balas) => async () => ({ ok: true, data: { choices: [{ message: 
     regularMenu: [{ category: "Ikan", items: [{ name: "Nila bakar", price: "25.000" }] }]
   });
   assert.strictEqual(KONTEN.jadwal, "Senin - Minggu 06.00 - 21.00", "tag HTML dibuang");
-  assert.strictEqual(KONTEN.paket[1].gambar, null, "host gambar tak dikenal ditolak");
+  assert.strictEqual(KONTEN.paket[1].gambar, "https://www.dolansawah.my.id/assets/menu/paket-rantang.jpg", "host gambar tak dikenal -> salinan lokal");
+  assert.strictEqual(KONTEN.paket[0].gambar, "https://www.dolansawah.my.id/assets/menu/paket-prasmanan.jpg", "Firebase Storage bucket apa pun tidak dipakai");
   const LOKAL = rapikanKonten({ reservationMenu: [{ title: "Paket Prasmanan", image: "https://firebasestorage.googleapis.com/v0/b/slidemonitor.firebasestorage.app/o/x.png?alt=media" }, { title: "Menu Baru", image: "https://firebasestorage.googleapis.com/v0/b/slidemonitor.firebasestorage.app/o/y.png" }],
     jeepPackages: [{ title: "Short", image: "https://firebasestorage.googleapis.com/v0/b/slidemonitor.firebasestorage.app/o/j.jpg" }, { title: "B", image: "https://firebasestorage.googleapis.com/v0/b/slidemonitor.firebasestorage.app/o/j.jpg" }, { title: "C", image: "x" }, { title: "D", image: "https://firebasestorage.googleapis.com/v0/b/slidemonitor.firebasestorage.app/o/j.jpg" }] });
   assert.strictEqual(LOKAL.paket[0].gambar, "https://www.dolansawah.my.id/assets/menu/paket-prasmanan.jpg", "Storage terkunci -> salinan repo");
@@ -207,7 +220,7 @@ const gemini = (balas) => async () => ({ ok: true, data: { choices: [{ message: 
   assert(/tidak bisa dimuat/.test(teksKonten(null)));
   const c1 = { media: [], tautan: [] };
   const t1 = alatTampilkan(KONTEN, null, { topik: "paket_reservasi" }, c1);
-  assert.strictEqual(c1.media.length, 1); assert.strictEqual(c1.tautan[0].url, "https://www.dolansawah.my.id/#page-menu"); assert(t1.ok);
+  assert.strictEqual(c1.media.length, 2); assert(c1.media.every((m) => m.url.startsWith("https://www.dolansawah.my.id/"))); assert.strictEqual(c1.tautan[0].url, "https://www.dolansawah.my.id/#page-menu"); assert(t1.ok);
   const c2 = { media: [], tautan: [] };
   alatTampilkan(KONTEN, null, { topik: "galeri", nama: "Pondok 1" }, c2);
   assert.strictEqual(c2.media[0].url, "https://www.dolansawah.my.id/assets/galeri/pondok-1.jpg");

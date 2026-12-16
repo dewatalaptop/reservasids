@@ -15,7 +15,7 @@
 const { sisaKapasitas, cekAturanTempat, isIsoDate, todayWIB, addDays, bersihkanTeks, isCancelled, normalizePhone } = require("./submit");
 
 const URL_FORM = "www.dolansawah.my.id/reservasimandiri.html";
-const URL_WA = "https://wa.me/6281391414626"; // nomor publik di index.html; pemilik perlu memastikan ini nomor WhatsApp Bisnis yang dipakai admin
+const URL_WA = "https://wa.me/6281391414626"; // nomor WhatsApp admin, dipastikan pemilik 2026-12-16
 const JAM_KERJA = { mulai: 9, selesai: 16 }; // WIB, keputusan pemilik 2026-12-16
 const MAKS_PESAN = 14;
 const MAKS_PANJANG_PESAN = 700;
@@ -212,21 +212,20 @@ function nilaiFirestore(x) {
 function urlAman(u) {
   try {
     const x = new URL(String(u));
-    const ok = x.protocol === "https:" && (x.hostname === "firebasestorage.googleapis.com" || x.hostname === "www.dolansawah.my.id" || x.hostname === "res.cloudinary.com");
+    const ok = x.protocol === "https:" && (x.hostname === "www.dolansawah.my.id" || x.hostname === "res.cloudinary.com"); // Firebase Storage sengaja TIDAK diizinkan
     return ok ? x.toString() : null;
   } catch (e) { return null; }
 }
 
-// Storage proyek slidemonitor terkunci billing (Des 2026; HTTP 402): situs utama sudah mengganti gambar yang menunjuk ke sana
-// dengan salinan di repo situs (index.html: MENU_LOKAL / jeep-N.jpg). Bot memakai aturan penggantian yang SAMA, kalau tidak
-// gambar di chat tamu akan rusak. Bila Storage dipulihkan, URL aslinya dipakai apa adanya.
+// Keputusan pemilik (2026-12-16): Storage slidemonitor TIDAK dipakai lagi. Gambar hanya dari salinan di repo situs
+// (www.dolansawah.my.id/assets/...) atau host lain yang diizinkan urlAman. URL yang menunjuk ke Firebase Storage
+// (bucket mana pun) diganti salinan lokal bila ada, kalau tidak gambarnya tidak ditampilkan.
 const MENU_LOKAL = {
   "Paket Prasmanan": "assets/menu/paket-prasmanan.jpg", "Paket Kembulan": "assets/menu/paket-kembulan.jpg",
   "Tumpeng Nasi Kuning": "assets/menu/tumpeng-nasi-kuning.jpg", "Paket Rantang": "assets/menu/paket-rantang.jpg", "Paket Ingkung": "assets/menu/paket-ingkung.jpg"
 };
-const diSlidemonitor = (u) => typeof u === "string" && u.includes("slidemonitor.firebasestorage.app");
-function gambarMenu(judul, url) { return diSlidemonitor(url) ? (MENU_LOKAL[judul] ? `${SITUS}/${MENU_LOKAL[judul]}` : null) : urlAman(url); }
-function gambarJeep(i, url) { return diSlidemonitor(url) ? `${SITUS}/assets/beranda/jeep-${(i % 3) + 1}.jpg` : urlAman(url); }
+function gambarMenu(judul, url) { return urlAman(url) || (MENU_LOKAL[judul] ? `${SITUS}/${MENU_LOKAL[judul]}` : null); }
+function gambarJeep(i, url) { return urlAman(url) || `${SITUS}/assets/beranda/jeep-${(i % 3) + 1}.jpg`; }
 
 function rapikanKonten(c) {
   const g = (c && c.general) || {};
