@@ -10,10 +10,15 @@
 const path = require("path"), fs = require("fs"), { spawn } = require("child_process");
 const admin = require(path.join(__dirname, "..", "functions", "node_modules", "firebase-admin"));
 const { PROMPT_LAPTOP } = require(path.join(__dirname, "..", "functions", "asistenLaptop.js"));
+const { PROMPT_LAPTOP_CHAT } = require(path.join(__dirname, "..", "functions", "asistenChat.js"));
 
 const UJI = process.argv.includes("--uji");
 const KOLEKSI = UJI ? "asistenJobsUji" : "asistenJobs";
 const STATUS = UJI ? "asistenLaptopUji/status" : "asistenLaptop/status";
+const KOLEKSI_CHAT = UJI ? "asistenChatJobsUji" : "asistenChatJobs";
+const STATUS_CHAT = UJI ? "asistenLaptopUji/chat" : "asistenLaptop/chat";
+const MODEL_CHAT = process.env.ASISTEN_CHAT_MODEL || "haiku";
+const BATAS_CHAT_MS = 15000;
 const MODEL = process.env.ASISTEN_MODEL || "haiku";
 const SIAGA = 2, BATAS_JAWAB_MS = 9000, DETAK_MS = 20000;
 const CLAUDE = process.env.CLAUDE_EXE || path.join(process.env.APPDATA || "", "npm", "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe");
@@ -36,13 +41,16 @@ try {
 } catch { /* */ }
 
 // ---------- kolam proses Claude siaga ----------
-let promptSaatIni = PROMPT_LAPTOP;
-const kolam = [];
-function buatSiaga() {
-  const args = ["-p", "--model", MODEL, "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence",
-    "--exclude-dynamic-system-prompt-sections", "--system-prompt", promptSaatIni, "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"];
+// Dua kolam: "catatan" (pemeriksa Request Tambahan) dan "chat" (Asisten Reservasi web). Masing-masing punya
+// prompt sistem tetap sendiri, jadi proses siaga tetap segar dan tidak saling mengganggu.
+const poolCatatan = { nama: "catatan", prompt: PROMPT_LAPTOP, model: MODEL, siaga: 2, kolam: [] };
+const poolChat = { nama: "chat", prompt: PROMPT_LAPTOP_CHAT, model: MODEL_CHAT, siaga: 2, kolam: [] };
+const semuaPool = [poolCatatan, poolChat];
+function buatSiaga(pool) {
+  const args = ["-p", "--model", pool.model, "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence",
+    "--exclude-dynamic-system-prompt-sections", "--system-prompt", pool.prompt, "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"];
   const p = spawn(CLAUDE, args, { cwd: KERJA, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
-  const s = { p, prompt: promptSaatIni, lahir: Date.now(), mati: false, tunggu: null, buf: "", err: "" };
+  const s = { p, prompt: pool.prompt, lahir: Date.now(), mati: false, tunggu: null, buf: "", err: "" };
   p.stdout.on("data", (d) => {
     s.buf += d; let i;
     while ((i = s.buf.indexOf("\n")) >= 0) {
@@ -56,22 +64,23 @@ function buatSiaga() {
   p.on("close", () => { s.mati = true; if (s.tunggu) { const t = s.tunggu; s.tunggu = null; t({ is_error: true, result: "proses Claude berhenti: " + s.err.trim().slice(-200) }); } });
   return s;
 }
-function isiKolam() {
-  for (let i = kolam.length - 1; i >= 0; i--) if (kolam[i].mati || kolam[i].prompt !== promptSaatIni) { try { kolam[i].p.kill(); } catch { /* */ } kolam.splice(i, 1); }
-  while (kolam.length < SIAGA) kolam.push(buatSiaga());
+function isiKolam(pool) {
+  const kolam = pool.kolam;
+  for (let i = kolam.length - 1; i >= 0; i--) if (kolam[i].mati || kolam[i].prompt !== pool.prompt) { try { kolam[i].p.kill(); } catch { /* */ } kolam.splice(i, 1); }
+  while (kolam.length < pool.siaga) kolam.push(buatSiaga(pool));
 }
-function ambilSiaga() {
-  isiKolam();
+function ambilSiaga(pool) {
+  isiKolam(pool);
   // pilih yang paling lama siaga (paling siap)
-  kolam.sort((a, b) => a.lahir - b.lahir);
-  const s = kolam.shift();
-  setTimeout(isiKolam, 50); // siapkan pengganti di belakang
+  pool.kolam.sort((a, b) => a.lahir - b.lahir);
+  const s = pool.kolam.shift();
+  setTimeout(() => isiKolam(pool), 50); // siapkan pengganti di belakang
   return s;
 }
-function tanyaClaude(user) {
-  const s = ambilSiaga();
+function tanyaClaude(pool, user, batasMs = BATAS_JAWAB_MS) {
+  const s = ambilSiaga(pool);
   return new Promise((ok, gagal) => {
-    const timer = setTimeout(() => { s.tunggu = null; try { s.p.kill(); } catch { /* */ } gagal(new Error("Claude lebih dari " + BATAS_JAWAB_MS / 1000 + " dtk")); }, BATAS_JAWAB_MS);
+    const timer = setTimeout(() => { s.tunggu = null; try { s.p.kill(); } catch { /* */ } gagal(new Error("Claude lebih dari " + batasMs / 1000 + " dtk")); }, batasMs);
     s.tunggu = (m) => {
       clearTimeout(timer); try { s.p.kill(); } catch { /* */ }
       if (m.is_error) return gagal(new Error(String(m.result || m.subtype || "galat").slice(0, 200)));
@@ -93,8 +102,8 @@ async function kerjakan(doc) {
   if (sedang.has(doc.id)) return; sedang.add(doc.id);
   const d = doc.data(), t0 = Date.now();
   try {
-    if (d.system && d.system !== promptSaatIni) { promptSaatIni = d.system; log("Prompt diperbarui dari server; menyiapkan ulang Claude."); isiKolam(); }
-    const teks = await tanyaClaude(d.user);
+    if (d.system && d.system !== poolCatatan.prompt) { poolCatatan.prompt = d.system; log("Prompt diperbarui dari server; menyiapkan ulang Claude."); isiKolam(poolCatatan); }
+    const teks = await tanyaClaude(poolCatatan, d.user);
     const j = bacaJson(teks);
     if (!j) throw new Error("jawaban bukan JSON: " + teks.slice(0, 120));
     const items = j.items.filter((it) => it && typeof it.mentionedText === "string" && it.mentionedText.trim()).map((it) => ({
@@ -121,26 +130,58 @@ function pantau() {
   }, (err) => { log("Koneksi Firestore terputus:", err.message, "-- mencoba lagi 5 dtk"); setTimeout(() => { unsub = pantau(); }, 5000); });
 }
 
+// Chat Asisten Reservasi: server menulis pekerjaan ke KOLEKSI_CHAT, kita balas teks mentah Claude (JSON) di hasil.teks.
+const sedangChat = new Set();
+let jumlahChat = 0, totalChatMs = 0;
+async function kerjakanChat(doc) {
+  if (sedangChat.has(doc.id)) return; sedangChat.add(doc.id);
+  const d = doc.data(), t0 = Date.now();
+  try {
+    const teks = await tanyaClaude(poolChat, String(d.user || "").slice(0, 30000), BATAS_CHAT_MS);
+    const ms = Date.now() - t0;
+    await doc.ref.update({ status: "selesai", hasil: { teks }, ms, oleh: "Claude " + MODEL_CHAT }).catch(() => {});
+    jumlahChat++; totalChatMs += ms;
+    log(`CHAT OK ${ms} ms · rata-rata ${Math.round(totalChatMs / jumlahChat)} ms`);
+  } catch (e) {
+    log("CHAT GAGAL", e.message);
+    await doc.ref.update({ status: "gagal", galat: e.message.slice(0, 200) }).catch(() => {});
+  } finally { sedangChat.delete(doc.id); }
+}
+function pantauChat() {
+  return db.collection(KOLEKSI_CHAT).where("status", "==", "baru").onSnapshot((snap) => {
+    for (const ch of snap.docChanges()) {
+      if (ch.type !== "added") continue;
+      const umur = Date.now() - (ch.doc.get("dibuat") || 0);
+      if (umur > 20000) { ch.doc.ref.delete().catch(() => {}); continue; } // sisa lama: server sudah menyerah
+      kerjakanChat(ch.doc);
+    }
+  }, (err) => { log("Koneksi chat terputus:", err.message, "-- mencoba lagi 5 dtk"); setTimeout(() => { unsubChat = pantauChat(); }, 5000); });
+}
+
 // ---------- detak "laptop hidup" ----------
-const detak = (aktif = true) => db.doc(STATUS).set({ lastSeen: admin.firestore.FieldValue.serverTimestamp(), aktif, model: MODEL, versi: 1 }, { merge: true });
+const detak = (aktif = true) => Promise.all([
+  db.doc(STATUS).set({ lastSeen: admin.firestore.FieldValue.serverTimestamp(), aktif, model: MODEL, versi: 1 }, { merge: true }),
+  db.doc(STATUS_CHAT).set({ lastSeen: admin.firestore.FieldValue.serverTimestamp(), aktif, model: MODEL_CHAT, versi: 1 }, { merge: true })
+]);
 async function berhenti() {
   log("Asisten dimatikan.");
   try { await detak(false); } catch { /* */ }
-  for (const s of kolam) try { s.p.kill(); } catch { /* */ }
+  for (const pool of semuaPool) for (const s of pool.kolam) try { s.p.kill(); } catch { /* */ }
   try { fs.unlinkSync(KUNCI_PROSES); } catch { /* */ }
   process.exit(0);
 }
 process.on("SIGINT", berhenti); process.on("SIGTERM", berhenti); process.on("SIGHUP", berhenti);
 
-let unsub;
+let unsub, unsubChat;
 (async () => {
   if (!fs.existsSync(CLAUDE)) { console.log("Claude Code tidak ditemukan di", CLAUDE); process.exit(1); }
-  log(`Asisten Catatan mulai${UJI ? " (MODE UJI)" : ""} · model ${MODEL} · koleksi ${KOLEKSI}`);
-  isiKolam();
+  log(`Asisten Catatan mulai${UJI ? " (MODE UJI)" : ""} · model ${MODEL} · chat ${MODEL_CHAT} · koleksi ${KOLEKSI} + ${KOLEKSI_CHAT}`);
+  semuaPool.forEach(isiKolam);
   await detak(true);
   setInterval(() => detak(true).catch((e) => log("Detak gagal:", e.message)), DETAK_MS);
   // proses siaga yang terlalu lama (>10 menit) diganti supaya tidak basi
-  setInterval(() => { const tua = kolam.find((s) => Date.now() - s.lahir > 600000); if (tua) { try { tua.p.kill(); } catch { /* */ } tua.mati = true; isiKolam(); } }, 60000);
+  setInterval(() => { for (const pool of semuaPool) { const tua = pool.kolam.find((s) => Date.now() - s.lahir > 600000); if (tua) { try { tua.p.kill(); } catch { /* */ } tua.mati = true; isiKolam(pool); } } }, 60000);
   unsub = pantau();
+  unsubChat = pantauChat();
   log("Siap. Biarkan jendela ini terbuka. Tekan Ctrl+C untuk berhenti.");
 })().catch((e) => { log("Gagal mulai:", e.message); process.exit(1); });

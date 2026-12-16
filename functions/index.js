@@ -8,6 +8,7 @@ const { handleBoard } = require("./board");
 const { handleDevice, kirimPush } = require("./devices");
 const { pesanPermintaanBaru, jalankanRingkasanPagi } = require("./push");
 const { laptopOnline, tanyaLaptop } = require("./asistenLaptop");
+const { buatHandler: buatHandlerAsistenChat } = require("./asistenChat");
 const ReservasiCore = require("./reservasi-core"); // salinan dari dolansawahhomepage (scripts/sync-core.sh)
 const { STATUS_BATAL, LIMITS, isCancelled, sisaKapasitas, cekAturanTempat, validateRequest } = require("./submit");
 
@@ -798,4 +799,19 @@ exports.pengingatPagi = onSchedule(
     const hasil = await jalankanRingkasanPagi({ admin, db: admin.firestore(), logger });
     logger.info("pengingatPagi:", JSON.stringify(hasil));
   }
+);
+
+
+// ============================================================
+// asistenReservasi: asisten chat publik di website (dolansawah.my.id/asisten.html) untuk menjawab tamu di luar
+// jam kerja admin. Logika di asistenChat.js; di sini hanya dipasang. Tanpa login (publik) tapi dibatasi per IP.
+// Alat yang dipakai bot: cek_ketersediaan (baca-saja) dan teruskan_ke_tim (menulis asisten_eskalasi).
+// ============================================================
+const asistenReservasiHandler = buatHandlerAsistenChat({
+  admin, logger, crypto,
+  callAi: (body, opts) => callAiWithFallback({ model: GEMINI_MODEL, ...body }, opts)
+});
+exports.asistenReservasi = onRequest(
+  { region: REGION, cors: ALLOWED_ORIGINS, memory: "256MiB", maxInstances: 5, timeoutSeconds: 60 },
+  asistenReservasiHandler
 );

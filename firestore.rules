@@ -44,5 +44,13 @@ service cloud.firestore {
       allow create: if false;
       allow update, delete: if isStaf();
     }
+
+    // Pesan yang diteruskan Asisten Web ke tim: dibuat HANYA oleh fungsi asistenReservasi (Admin SDK).
+    // Staf boleh membaca dan menandai selesai (update); tidak boleh membuat atau menghapus.
+    match /asisten_eskalasi/{doc} {
+      allow read: if isStaf();
+      allow update: if isStaf();
+      allow create, delete: if false;
+    }
   }
 }
