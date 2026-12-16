@@ -1,6 +1,6 @@
 const assert = require("assert");
 const crypto = require("crypto");
-const { muatKontenSitus, rapikanKonten, alatTampilkan, teksKonten, buatHandler, buatSystemPrompt, bacaBalasanLaptop, pesanLaptopChat, PROMPT_LAPTOP_CHAT, dalamJamKerja, alatCekKetersediaan } = require("../asistenChat");
+const { bohongTeruskan, hitungTahap, muatKontenSitus, rapikanKonten, alatTampilkan, teksKonten, buatHandler, buatSystemPrompt, bacaBalasanLaptop, pesanLaptopChat, PROMPT_LAPTOP_CHAT, dalamJamKerja, alatCekKetersediaan } = require("../asistenChat");
 
 // ---- Firestore palsu: koleksi bernama + dokumen by id (rate_limits, asisten_sesi) ----
 function fakeDb(data) {
@@ -30,7 +30,8 @@ const DATA = () => ({
 const res = () => { const r = { code: 200, body: null, status(c) { r.code = c; return r; }, json(b) { r.body = b; return r; } }; return r; };
 const NOW = Date.parse("2026-12-16T16:30:00Z"); // 23.30 WIB
 const SID_A = "aaaaaaaa-1111-4222-8333-444444444444", SID_B = "bbbbbbbb-1111-4222-8333-444444444444";
-const kirim = (h, sid, message) => { const r = res(); return h({ method: "POST", headers: {}, ip: "1.1.1.1", body: { sessionId: sid, message } }, r).then(() => r); };
+const KONTAK = { nama: "Budi Santoso", nomorWa: "0812-3456-7890" };
+const kirim = (h, sid, message, kontak = KONTAK) => { const r = res(); return h({ method: "POST", headers: {}, ip: "1.1.1.1", body: { sessionId: sid, message, kontak } }, r).then(() => r); };
 const gemini = (balas) => async () => ({ ok: true, data: { choices: [{ message: { content: balas } }] } });
 
 (async () => {
@@ -102,9 +103,47 @@ const gemini = (balas) => async () => ({ ok: true, data: { choices: [{ message: 
   assert.strictEqual(r.body.diteruskan, true);
   assert.strictEqual(db4.writes[0][0], "asisten_eskalasi");
   assert.strictEqual(db4.writes[0][1].sessionId, SID_B);
-  assert.strictEqual(db4.writes[0][1].nama, "Bu Heni");
-  assert.strictEqual(notif.length, 1); assert.strictEqual(notif[0].nama, "Bu Heni");
+  assert.strictEqual(db4.writes[0][1].nama, "Budi Santoso", "nama dari kontak sesi, bukan tebakan AI");
+  assert.strictEqual(db4.writes[0][1].nomorWa, "6281234567890");
+  assert.strictEqual(notif.length, 1); assert.strictEqual(notif[0].nama, "Budi Santoso");
   console.log("ok eskalasi");
+
+  // kontak wajib & tersimpan; tahap pembicaraan
+  const dbK = fakeDb(DATA());
+  const hK = buatHandler({ admin: adm(dbK), callAi: gemini("ok"), logger, crypto, now: () => NOW, adaLaptop: async () => false });
+  r = await kirim(hK, SID_A, "halo", null); assert.strictEqual(r.code, 400); assert.strictEqual(r.body.code, "kontak");
+  r = await kirim(hK, SID_A, "halo", { nama: "Budi", nomorWa: "123" }); assert.strictEqual(r.code, 400, "nomor tidak valid ditolak");
+  r = await kirim(hK, SID_A, "halo", { nama: "", nomorWa: "081234567890" }); assert.strictEqual(r.code, 400, "nama wajib");
+  assert(!dbK.store["asisten_sesi/" + SID_A], "tidak menyimpan sesi tanpa kontak");
+  r = await kirim(hK, SID_A, "halo"); assert.strictEqual(r.code, 200);
+  let sesi = dbK.store["asisten_sesi/" + SID_A];
+  assert.strictEqual(sesi.nomorWa, "6281234567890"); assert.strictEqual(sesi.nama, "Budi Santoso"); assert.strictEqual(sesi.tahap, 1); assert.strictEqual(sesi.jumlahPesan, 1); assert(sesi.mulai);
+  r = await kirim(hK, SID_A, "info menu", null); assert.strictEqual(r.code, 200, "kontak tersimpan dipakai lagi tanpa dikirim ulang");
+  assert.strictEqual(dbK.store["asisten_sesi/" + SID_A].tahap, 2);
+  assert.strictEqual(hitungTahap({ lama: 1, diteruskan: false, cek: true, tampil: false, form: false, jumlahPesan: 1 }), 3);
+  assert.strictEqual(hitungTahap({ lama: 4, diteruskan: false, cek: false, tampil: false, form: false, jumlahPesan: 5 }), 4, "tahap tidak pernah turun");
+  assert.strictEqual(hitungTahap({ lama: 1, diteruskan: true, cek: true, tampil: true, form: true, jumlahPesan: 9 }), 5);
+  const dbM = fakeDb(DATA());
+  const hM2 = buatHandler({ admin: adm(dbM), callAi: gemini("x"), logger, crypto, now: () => NOW, adaLaptop: async () => true,
+    kirimLaptop: (() => { let n = 0; return async () => (++n === 1 ? '{"alat":"cek_ketersediaan","tanggal":"2026-12-20","jumlah":28,"jam":"12:30"}' : '{"balas":"Bisa kak, isi form di www.dolansawah.my.id/reservasimandiri.html 🙏"}'); })() });
+  await kirim(hM2, SID_B, "20 Des 28 orang?");
+  sesi = dbM.store["asisten_sesi/" + SID_B];
+  assert.deepStrictEqual(sesi.minat, { tanggal: "2026-12-20", jumlah: 28, jam: "12:30" }); assert.strictEqual(sesi.tahap, 4);
+  console.log("ok kontak wajib, tahap, minat");
+
+  // penjaga: bot berjanji meneruskan tapi tidak memanggil alat -> server meneruskan
+  assert(bohongTeruskan("Permintaan kak Uji sudah kami teruskan ke tim 🙏", false));
+  assert(bohongTeruskan("Kami teruskan dulu ke admin ya kak", false));
+  assert(!bohongTeruskan("Permintaan sudah kami teruskan ke tim", true), "alat sudah dipanggil -> tidak dobel");
+  assert(!bohongTeruskan("Untuk harga paket Rp 30.000 kak. Mau lihat menu?", false));
+  const dbJ = fakeDb(DATA()); const notifJ = [];
+  const hJ = buatHandler({ admin: adm(dbJ), callAi: gemini("Baik kak, sudah kami teruskan ke tim ya 🙏"), logger, crypto, now: () => NOW, adaLaptop: async () => false, notifikasi: async (d) => { notifJ.push(d); } });
+  r = await kirim(hJ, SID_A, "bisa diskon rombongan?");
+  assert.strictEqual(r.body.diteruskan, true); assert.strictEqual(dbJ.writes.length, 1);
+  assert(/^Otomatis/.test(dbJ.writes[0][1].ringkasan) && /diskon rombongan/.test(dbJ.writes[0][1].ringkasan));
+  assert.strictEqual(dbJ.writes[0][1].nomorWa, "6281234567890"); assert.strictEqual(notifJ.length, 1);
+  assert.strictEqual(dbJ.store["asisten_sesi/" + SID_A].tahap, 5);
+  console.log("ok penjaga janji teruskan");
 
   // konten situs utama: gambar & tautan tampil lewat alat "tampilkan"
   const KONTEN = rapikanKonten({
