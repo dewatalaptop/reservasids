@@ -212,14 +212,16 @@ function nilaiFirestore(x) {
 function urlAman(u) {
   try {
     const x = new URL(String(u));
-    const ok = x.protocol === "https:" && (x.hostname === "www.dolansawah.my.id" || x.hostname === "res.cloudinary.com"); // Firebase Storage sengaja TIDAK diizinkan
+    // Firebase Storage hanya folder situs/ di bucket proyek ini (hasil panel unggah, lihat unggahSitus.js); bucket lain (slidemonitor) ditolak.
+    const storageKita = x.hostname === "firebasestorage.googleapis.com" && x.pathname.startsWith("/v0/b/reservasi-dolan-sawah.firebasestorage.app/o/situs%2F");
+    const ok = x.protocol === "https:" && (x.hostname === "www.dolansawah.my.id" || x.hostname === "res.cloudinary.com" || storageKita);
     return ok ? x.toString() : null;
   } catch (e) { return null; }
 }
 
 // Keputusan pemilik (2026-12-16): Storage slidemonitor TIDAK dipakai lagi. Gambar hanya dari salinan di repo situs
-// (www.dolansawah.my.id/assets/...) atau host lain yang diizinkan urlAman. URL yang menunjuk ke Firebase Storage
-// (bucket mana pun) diganti salinan lokal bila ada, kalau tidak gambarnya tidak ditampilkan.
+// (www.dolansawah.my.id/assets/...), folder situs/ di Storage proyek INI (panel unggah baru), atau Cloudinary. URL ke bucket
+// lain (slidemonitor) diganti salinan lokal bila ada, kalau tidak gambarnya tidak ditampilkan.
 const MENU_LOKAL = {
   "Paket Prasmanan": "assets/menu/paket-prasmanan.jpg", "Paket Kembulan": "assets/menu/paket-kembulan.jpg",
   "Tumpeng Nasi Kuning": "assets/menu/tumpeng-nasi-kuning.jpg", "Paket Rantang": "assets/menu/paket-rantang.jpg", "Paket Ingkung": "assets/menu/paket-ingkung.jpg"

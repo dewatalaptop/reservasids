@@ -833,3 +833,25 @@ exports.asistenReservasi = onRequest(
   { region: REGION, cors: ALLOWED_ORIGINS, memory: "256MiB", maxInstances: 5, timeoutSeconds: 60 },
   asistenReservasiHandler
 );
+
+// ============================================================
+// unggahGambarSitus: panel admin situs utama (login slidemonitor) mengunggah gambar ke Storage proyek ini,
+// karena Storage slidemonitor tidak dipakai lagi (keputusan pemilik 2026-12-16). Lihat unggahSitus.js.
+// ============================================================
+const { buatHandler: buatHandlerUnggahSitus } = require("./unggahSitus");
+let _appSlidemonitor = null;
+const unggahGambarSitusHandler = buatHandlerUnggahSitus({
+  admin,
+  logger,
+  crypto,
+  ambilBucket: () => admin.storage().bucket("reservasi-dolan-sawah.firebasestorage.app"), // dipanggil saat unggah, bukan saat modul dimuat
+  // Token login dari proyek slidemonitor: diverifikasi tanda tangan + audiensnya (aud = slidemonitor) oleh Admin SDK.
+  verifikasiToken: (t) => {
+    _appSlidemonitor = _appSlidemonitor || admin.initializeApp({ projectId: "slidemonitor" }, "slidemonitor");
+    return _appSlidemonitor.auth().verifyIdToken(t);
+  }
+});
+exports.unggahGambarSitus = onRequest(
+  { region: REGION, cors: ALLOWED_ORIGINS, memory: "256MiB", maxInstances: 3, timeoutSeconds: 60 },
+  unggahGambarSitusHandler
+);

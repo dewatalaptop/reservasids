@@ -198,6 +198,9 @@ const gemini = (balas) => async () => ({ ok: true, data: { choices: [{ message: 
     assert.strictEqual(k.paket[1].gambar, null, "tanpa salinan lokal -> tidak ada gambar, bukan Storage");
     assert.strictEqual(k.paket[2].gambar, "https://res.cloudinary.com/x/image/upload/c.jpg");
     assert.strictEqual(k.jeep[0].gambar, "https://www.dolansawah.my.id/assets/beranda/jeep-1.jpg");
+    const kita = "https://firebasestorage.googleapis.com/v0/b/reservasi-dolan-sawah.firebasestorage.app/o/situs%2FresMenu_1_ab.jpg?alt=media&token=x";
+    assert.strictEqual(rapikanKonten({ reservationMenu: [{ title: "Paket Prasmanan", image: kita }] }).paket[0].gambar, kita, "unggahan panel baru dipakai");
+    assert.strictEqual(rapikanKonten({ reservationMenu: [{ title: "Paket X", image: "https://firebasestorage.googleapis.com/v0/b/reservasi-dolan-sawah.firebasestorage.app/o/rahasia%2Fa.jpg" }] }).paket[0].gambar, null, "folder lain di bucket kita ditolak");
     console.log("ok tanpa Storage slidemonitor"); }
 
   // konten situs utama: gambar & tautan tampil lewat alat "tampilkan"
