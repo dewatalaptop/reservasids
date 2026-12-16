@@ -318,11 +318,15 @@ const SID_OK = /^[A-Za-z0-9-]{16,64}$/;
 const MAKS_RIWAYAT_TERSIMPAN = 30;
 const MAKS_RIWAYAT_KE_AI = 16;
 
-function jalankanAlat(db, admin, katalog, nama, args, riwayat, sid, ipHash, now, logger) {
+function jalankanAlat(db, admin, katalog, nama, args, riwayat, sid, ipHash, now, logger, notifikasi) {
   return (async () => {
     try {
       if (nama === "cek_ketersediaan") return await alatCekKetersediaan(db, katalog, args, now);
-      if (nama === "teruskan_ke_tim") return await alatTeruskan(db, admin, args, riwayat, ipHash, sid);
+      if (nama === "teruskan_ke_tim") {
+        const h = await alatTeruskan(db, admin, args, riwayat, ipHash, sid);
+        if (h && h.ok && notifikasi) { try { await notifikasi({ nama: args.nama, ringkasan: args.ringkasan }); } catch (e) { /* push tidak boleh menggagalkan jawaban */ } }
+        return h;
+      }
       return { error: "Alat tidak dikenal." };
     } catch (e) {
       logger.error("asisten: alat gagal:", e);
@@ -332,7 +336,7 @@ function jalankanAlat(db, admin, katalog, nama, args, riwayat, sid, ipHash, now,
 }
 
 function buatHandler(deps) {
-  const { admin, callAi, logger, crypto, now = () => Date.now(), adaLaptop = laptopChatOnline, kirimLaptop = tanyaLaptopChat } = deps;
+  const { admin, callAi, logger, crypto, now = () => Date.now(), adaLaptop = laptopChatOnline, kirimLaptop = tanyaLaptopChat, notifikasi = null } = deps;
   let cacheKatalog = null;
 
   async function ambilKatalog(db) {
@@ -353,13 +357,13 @@ function buatHandler(deps) {
   async function giliranLaptop(db, katalog, riwayat, ctx) {
     const hasilAlat = [];
     for (let putaran = 0; putaran <= MAKS_PUTARAN_ALAT; putaran++) {
-      const teks = await kirimLaptop(db, pesanLaptopChat(katalog, riwayat, hasilAlat, now()), putaran === 0 ? 14000 : 12000);
+      const teks = await kirimLaptop(db, pesanLaptopChat(katalog, riwayat, hasilAlat, now()), putaran === 0 ? 12000 : 10000);
       const j = bacaBalasanLaptop(teks);
       if (!j) throw new Error("balasan laptop bukan JSON: " + String(teks).slice(0, 80));
       if (typeof j.balas === "string" && j.balas.trim()) return j.balas.trim();
       if (putaran === MAKS_PUTARAN_ALAT || !j.alat) throw new Error("laptop tidak memberi balasan");
       const args = { ...j }; delete args.alat;
-      const hasil = await jalankanAlat(db, admin, katalog, j.alat, args, riwayat, ctx.sid, ctx.ipHash, now(), logger);
+      const hasil = await jalankanAlat(db, admin, katalog, j.alat, args, riwayat, ctx.sid, ctx.ipHash, now(), logger, notifikasi);
       if (hasil && hasil.ok && j.alat === "teruskan_ke_tim") ctx.diteruskan = true;
       hasilAlat.push({ nama: j.alat, hasil });
     }
@@ -371,7 +375,7 @@ function buatHandler(deps) {
     for (let putaran = 0; putaran <= MAKS_PUTARAN_ALAT; putaran++) {
       const body = { messages: pesan, temperature: 0.3, max_tokens: 700, reasoning_effort: "low" };
       if (putaran < MAKS_PUTARAN_ALAT) body.tools = ALAT;
-      const { ok, data } = await callAi(body, { geminiMs: 22000, zaiMs: 22000 });
+      const { ok, data } = await callAi(body, { geminiMs: 16000, zaiMs: 16000 });
       const msg = ok && data && data.choices && data.choices[0] && data.choices[0].message;
       if (!msg) throw new Error("AI tidak menjawab");
       const panggilan = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
@@ -384,7 +388,7 @@ function buatHandler(deps) {
       for (const p of panggilan) {
         let args = {};
         try { args = JSON.parse((p.function && p.function.arguments) || "{}"); } catch (e) { args = {}; }
-        const hasil = await jalankanAlat(db, admin, katalog, p.function.name, args, riwayat, ctx.sid, ctx.ipHash, now(), logger);
+        const hasil = await jalankanAlat(db, admin, katalog, p.function.name, args, riwayat, ctx.sid, ctx.ipHash, now(), logger, notifikasi);
         if (hasil && hasil.ok && p.function.name === "teruskan_ke_tim") ctx.diteruskan = true;
         pesan.push({ role: "tool", tool_call_id: p.id, content: JSON.stringify(hasil) });
       }

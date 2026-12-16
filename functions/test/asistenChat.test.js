@@ -95,13 +95,15 @@ const gemini = (balas) => async () => ({ ok: true, data: { choices: [{ message: 
   // eskalasi lewat laptop menyimpan sessionId
   const db4 = fakeDb(DATA());
   let n = 0;
-  const h4 = buatHandler({ admin: adm(db4), callAi: gemini("x"), logger, crypto, now: () => NOW, adaLaptop: async () => true,
+  const notif = [];
+  const h4 = buatHandler({ admin: adm(db4), callAi: gemini("x"), logger, crypto, now: () => NOW, adaLaptop: async () => true, notifikasi: async (d) => { notif.push(d); },
     kirimLaptop: async () => (++n === 1 ? '{"alat":"teruskan_ke_tim","ringkasan":"minta diskon rombongan","nama":"Bu Heni","nomor_wa":"0812"}' : '{"balas":"Baik kak, kami teruskan ke tim 🙏"}') });
   r = await kirim(h4, SID_B, "bisa diskon?");
   assert.strictEqual(r.body.diteruskan, true);
   assert.strictEqual(db4.writes[0][0], "asisten_eskalasi");
   assert.strictEqual(db4.writes[0][1].sessionId, SID_B);
   assert.strictEqual(db4.writes[0][1].nama, "Bu Heni");
+  assert.strictEqual(notif.length, 1); assert.strictEqual(notif[0].nama, "Bu Heni");
   console.log("ok eskalasi");
 
   // semua jalur gagal -> jawaban cadangan, riwayat tidak tersimpan

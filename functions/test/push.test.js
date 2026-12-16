@@ -145,6 +145,19 @@ test("ringkasan pagi: isi, tab tujuan, dan kosong bila tidak ada apa-apa", () =>
   assert.ok(P.pesanRingkasanPagi({ reservasi: 0, tamu: 0 }, { ...kosong, h1: [1] }).body.includes("Tidak ada reservasi hari ini"));
 });
 
+test("asisten web: notifikasi tanpa nomor HP, ringkasan pagi menghitung pesan menunggu", () => {
+  const p = P.pesanAsistenBaru({ nama: "Bu <b>Heni</b>", ringkasan: "minta diskon rombongan 60 orang", nomorWa: "0812999" });
+  assert.equal(p.channel, "permintaan_baru");
+  assert.equal(p.tab, "asisten");
+  assert.equal(/[<>]/.test(p.body), false);
+  assert.equal(JSON.stringify(p).includes("0812999"), false);
+  assert.ok(p.body.includes("diskon rombongan"));
+  const kosong = { h3: [], h1: [], terimaKasih: [], kedaluwarsa: [] };
+  const r = P.pesanRingkasanPagi({ reservasi: 0, tamu: 0 }, kosong, 2);
+  assert.ok(r && r.body.includes("2 pesan Asisten Web menunggu dibalas") && r.tab === "asisten");
+  assert.equal(P.pesanRingkasanPagi({ reservasi: 0, tamu: 0 }, kosong, 0), null);
+});
+
 test("pesan kedaluwarsa: tunggal dan jamak", () => {
   assert.equal(P.pesanKedaluwarsa(1).title, "1 permintaan hampir kedaluwarsa");
   assert.equal(P.pesanKedaluwarsa(3).title, "3 permintaan hampir kedaluwarsa");

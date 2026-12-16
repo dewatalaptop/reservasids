@@ -47,6 +47,12 @@ service cloud.firestore {
 
     // Pesan yang diteruskan Asisten Web ke tim: dibuat HANYA oleh fungsi asistenReservasi (Admin SDK).
     // Staf boleh membaca dan menandai selesai (update); tidak boleh membuat atau menghapus.
+    // Riwayat percakapan tamu dengan Asisten Web (dihapus otomatis setelah 30 hari): hanya staf yang boleh membaca; ditulis oleh fungsi.
+    match /asisten_sesi/{doc} {
+      allow read: if isStaf();
+      allow write: if false;
+    }
+
     match /asisten_eskalasi/{doc} {
       allow read: if isStaf();
       allow update: if isStaf();

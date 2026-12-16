@@ -6,7 +6,7 @@ const crypto = require("crypto");
 const { onSchedule } = require("firebase-functions/v2/scheduler");
 const { handleBoard } = require("./board");
 const { handleDevice, kirimPush } = require("./devices");
-const { pesanPermintaanBaru, jalankanRingkasanPagi } = require("./push");
+const { pesanPermintaanBaru, pesanAsistenBaru, jalankanRingkasanPagi } = require("./push");
 const { laptopOnline, tanyaLaptop } = require("./asistenLaptop");
 const { buatHandler: buatHandlerAsistenChat } = require("./asistenChat");
 const ReservasiCore = require("./reservasi-core"); // salinan dari dolansawahhomepage (scripts/sync-core.sh)
@@ -718,6 +718,24 @@ exports.cleanupRateLimits = onSchedule(
   }
 );
 
+// Privasi: percakapan tamu dengan Asisten Web disimpan 30 hari (cukup untuk memantau kualitas), pesan yang sudah
+// ditangani admin 90 hari, lalu dihapus otomatis.
+exports.bersihkanAsisten = onSchedule(
+  { region: REGION, schedule: "30 3 * * *", timeZone: "Asia/Jakarta", memory: "256MiB" },
+  async () => {
+    const db = admin.firestore();
+    const hari = 24 * 3600 * 1000;
+    const hapus = async (snap) => { if (snap.empty) return 0; const b = db.batch(); snap.docs.forEach((x) => b.delete(x.ref)); await b.commit(); return snap.size; };
+    const sesi = await hapus(await db.collection("asisten_sesi").where("terakhir", "<=", admin.firestore.Timestamp.fromMillis(Date.now() - 30 * hari)).limit(400).get());
+    // Satu filter saja (dua filter berbeda field butuh indeks gabungan); status disaring di kode.
+    const lama = await db.collection("asisten_eskalasi").where("createdAt", "<=", admin.firestore.Timestamp.fromMillis(Date.now() - 90 * hari)).limit(400).get();
+    const selesaiDocs = lama.docs.filter((x) => x.get("status") === "selesai");
+    let selesai = 0;
+    if (selesaiDocs.length) { const b = db.batch(); selesaiDocs.forEach((x) => b.delete(x.ref)); await b.commit(); selesai = selesaiDocs.length; }
+    logger.info(`bersihkanAsisten: ${sesi} sesi, ${selesai} pesan selesai dihapus`);
+  }
+);
+
 // ============================================================
 // reservationStatus: tamu melihat status permintaannya lewat ID permintaan
 // (dikirim balik oleh submitReservation). Koleksi reservation_requests tidak
@@ -809,7 +827,9 @@ exports.pengingatPagi = onSchedule(
 // ============================================================
 const asistenReservasiHandler = buatHandlerAsistenChat({
   admin, logger, crypto,
-  callAi: (body, opts) => callAiWithFallback({ model: GEMINI_MODEL, ...body }, opts)
+  callAi: (body, opts) => callAiWithFallback({ model: GEMINI_MODEL, ...body }, opts),
+  // Admin langsung dapat notifikasi di ponsel saat bot meneruskan tamu ke tim (maks. 4 dtk, tidak boleh menahan jawaban).
+  notifikasi: (d) => Promise.race([kirimPush({ admin, db: admin.firestore(), logger }, pesanAsistenBaru(d)), new Promise((r) => setTimeout(r, 4000))]).catch(() => {})
 });
 exports.asistenReservasi = onRequest(
   { region: REGION, cors: ALLOWED_ORIGINS, memory: "256MiB", maxInstances: 5, timeoutSeconds: 60 },
