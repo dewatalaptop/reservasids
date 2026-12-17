@@ -7,7 +7,7 @@
 // Supaya cepat: Claude Code disiapkan lebih dulu sebagai proses "siaga" (stream-json) tanpa tool/MCP/pengaturan,
 // dengan prompt sistem ringkas. Tiap pekerjaan memakai proses siaga yang segar (konteks bersih), lalu
 // proses pengganti langsung disiapkan di belakang. Selalu ada 2 proses siaga.
-const path = require("path"), fs = require("fs"), { spawn } = require("child_process");
+const path = require("path"), fs = require("fs"), os = require("os"), { spawn } = require("child_process");
 const admin = require(path.join(__dirname, "..", "functions", "node_modules", "firebase-admin"));
 const { PROMPT_LAPTOP } = require(path.join(__dirname, "..", "functions", "asistenLaptop.js"));
 const { PROMPT_LAPTOP_CHAT } = require(path.join(__dirname, "..", "functions", "asistenChat.js"));
@@ -18,7 +18,9 @@ const STATUS = UJI ? "asistenLaptopUji/status" : "asistenLaptop/status";
 const KOLEKSI_CHAT = UJI ? "asistenChatJobsUji" : "asistenChatJobs";
 const STATUS_CHAT = UJI ? "asistenLaptopUji/chat" : "asistenLaptop/chat";
 const MODEL_CHAT = process.env.ASISTEN_CHAT_MODEL || "haiku";
-const BATAS_CHAT_MS = 15000;
+// Server menunggu laptop 18 dtk (putaran pertama) / 17 dtk (berikutnya); sedikit di atasnya supaya jawaban yang
+// hampir jadi tidak dibuang percuma.
+const BATAS_CHAT_MS = 19000;
 const MODEL = process.env.ASISTEN_MODEL || "haiku";
 const SIAGA = 2, BATAS_JAWAB_MS = 9000, DETAK_MS = 20000;
 const CLAUDE = process.env.CLAUDE_EXE || path.join(process.env.APPDATA || "", "npm", "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe");
@@ -44,12 +46,15 @@ try {
 // Dua kolam: "catatan" (pemeriksa Request Tambahan) dan "chat" (Asisten Reservasi web). Masing-masing punya
 // prompt sistem tetap sendiri, jadi proses siaga tetap segar dan tidak saling mengganggu.
 const poolCatatan = { nama: "catatan", prompt: PROMPT_LAPTOP, model: MODEL, siaga: 2, kolam: [] };
-const poolChat = { nama: "chat", prompt: PROMPT_LAPTOP_CHAT, model: MODEL_CHAT, siaga: 2, kolam: [] };
+const poolChat = { nama: "chat", prompt: PROMPT_LAPTOP_CHAT, model: MODEL_CHAT, siaga: 3, kolam: [] };
 const semuaPool = [poolCatatan, poolChat];
 function buatSiaga(pool) {
   const args = ["-p", "--model", pool.model, "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence",
     "--exclude-dynamic-system-prompt-sections", "--system-prompt", pool.prompt, "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"];
   const p = spawn(CLAUDE, args, { cwd: KERJA, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+  // Proses siaga yang sedang dinyalakan tidak boleh merebut CPU dari proses yang sedang menjawab tamu
+  // (laptop i5-4210U 2 inti): prioritas rendah dulu, dinaikkan saat dipakai (lihat tanyaClaude).
+  setPrioritas(p.pid, os.constants.priority.PRIORITY_BELOW_NORMAL);
   const s = { p, prompt: pool.prompt, lahir: Date.now(), mati: false, tunggu: null, buf: "", err: "" };
   p.stdout.on("data", (d) => {
     s.buf += d; let i;
@@ -64,6 +69,8 @@ function buatSiaga(pool) {
   p.on("close", () => { s.mati = true; if (s.tunggu) { const t = s.tunggu; s.tunggu = null; t({ is_error: true, result: "proses Claude berhenti: " + s.err.trim().slice(-200) }); } });
   return s;
 }
+function setPrioritas(pid, prio) { try { if (pid) os.setPriority(pid, prio); } catch { /* proses sudah selesai */ } }
+let sedangMenjawab = 0; // jumlah proses Claude yang sedang menjawab (catatan + chat)
 function isiKolam(pool) {
   const kolam = pool.kolam;
   for (let i = kolam.length - 1; i >= 0; i--) if (kolam[i].mati || kolam[i].prompt !== pool.prompt) { try { kolam[i].p.kill(); } catch { /* */ } kolam.splice(i, 1); }
@@ -74,15 +81,22 @@ function ambilSiaga(pool) {
   // pilih yang paling lama siaga (paling siap)
   pool.kolam.sort((a, b) => a.lahir - b.lahir);
   const s = pool.kolam.shift();
-  setTimeout(() => isiKolam(pool), 50); // siapkan pengganti di belakang
+  // Pengganti disiapkan SETELAH jawaban selesai (lihat tanyaClaude), bukan saat menjawab: dulu penyalaan proses baru
+  // berebut CPU dengan proses yang sedang menjawab sehingga balasan melambat sampai >13 dtk (2026-12-17 09.12).
+  // Kalau kolam kosong sama sekali, isi sekarang supaya pesan berikutnya tidak menunggu proses dingin terlalu lama.
+  if (!pool.kolam.length) setTimeout(() => isiKolam(pool), 50);
   return s;
 }
 function tanyaClaude(pool, user, batasMs = BATAS_JAWAB_MS) {
   const s = ambilSiaga(pool);
+  setPrioritas(s.p.pid, os.constants.priority.PRIORITY_HIGH);
+  sedangMenjawab++;
+  let beres = false;
+  const selesai = () => { if (beres) return; beres = true; sedangMenjawab--; setTimeout(() => isiKolam(pool), 100); };
   return new Promise((ok, gagal) => {
-    const timer = setTimeout(() => { s.tunggu = null; try { s.p.kill(); } catch { /* */ } gagal(new Error("Claude lebih dari " + batasMs / 1000 + " dtk")); }, batasMs);
+    const timer = setTimeout(() => { s.tunggu = null; try { s.p.kill(); } catch { /* */ } selesai(); gagal(new Error("Claude lebih dari " + batasMs / 1000 + " dtk")); }, batasMs);
     s.tunggu = (m) => {
-      clearTimeout(timer); try { s.p.kill(); } catch { /* */ }
+      clearTimeout(timer); try { s.p.kill(); } catch { /* */ } selesai();
       if (m.is_error) return gagal(new Error(String(m.result || m.subtype || "galat").slice(0, 200)));
       ok(String(m.result || ""));
     };
@@ -157,7 +171,7 @@ function pantauChat() {
     for (const ch of snap.docChanges()) {
       if (ch.type !== "added") continue;
       const umur = Date.now() - (ch.doc.get("dibuat") || 0);
-      if (umur > 20000) { ch.doc.ref.delete().catch(() => {}); continue; } // sisa lama: server sudah menyerah
+      if (umur > 25000) { ch.doc.ref.delete().catch(() => {}); continue; } // sisa lama: server sudah menyerah
       kerjakanChat(ch.doc);
     }
   }, (err) => { log("Koneksi chat terputus:", err.message, "-- mencoba lagi 5 dtk"); setTimeout(() => { unsubChat = pantauChat(); }, 5000); });
@@ -176,6 +190,7 @@ async function berhenti() {
   process.exit(0);
 }
 process.on("SIGINT", berhenti); process.on("SIGTERM", berhenti); process.on("SIGHUP", berhenti);
+setPrioritas(process.pid, os.constants.priority.PRIORITY_ABOVE_NORMAL); // antrean Firestore tetap sigap walau laptop dipakai kerja
 
 let unsub, unsubChat;
 (async () => {
@@ -185,7 +200,7 @@ let unsub, unsubChat;
   await detak(true);
   setInterval(() => detak(true).catch((e) => log("Detak gagal:", e.message)), DETAK_MS);
   // proses siaga yang terlalu lama (>10 menit) diganti supaya tidak basi
-  setInterval(() => { for (const pool of semuaPool) { const tua = pool.kolam.find((s) => Date.now() - s.lahir > 600000); if (tua) { try { tua.p.kill(); } catch { /* */ } tua.mati = true; isiKolam(pool); } } }, 60000);
+  setInterval(() => { if (sedangMenjawab > 0) return; for (const pool of semuaPool) { const tua = pool.kolam.find((s) => Date.now() - s.lahir > 600000); if (tua) { try { tua.p.kill(); } catch { /* */ } tua.mati = true; isiKolam(pool); } } }, 60000);
   unsub = pantau();
   unsubChat = pantauChat();
   log("Siap. Biarkan jendela ini terbuka. Tekan Ctrl+C untuk berhenti.");

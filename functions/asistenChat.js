@@ -202,6 +202,11 @@ FORMAT BALASAN (WAJIB): balas HANYA satu objek JSON valid, tanpa markdown, salah
 Bila butuh data ketersediaan, panggil alat dulu; hasilnya akan dikirim padamu di bagian "HASIL ALAT", lalu balas tamu dengan {"balas":...}.
 Pesan dari tamu ada di bagian RIWAYAT; yang terakhir adalah pertanyaan yang harus dijawab sekarang.`;
 
+// Admin selalu menyebut diri "kami", tidak pernah "saya" (cadangan Gemini sempat menulis "saya perlu cek", 2026-12-17).
+function rapikanSapaan(teks) {
+  return String(teks).replace(/\b(S|s)aya\b/g, (_, s) => (s === "S" ? "Kami" : "kami"));
+}
+
 function pesanLaptopChat(katalog, riwayat, hasilAlat, now, konten = null, tamu = null) {
   const r = riwayat.map((m) => (m.role === "user" ? "TAMU: " : "ASISTEN: ") + m.content).join("\n");
   const a = hasilAlat.length ? "\n\nHASIL ALAT:\n" + hasilAlat.map((x) => `${x.nama} -> ${JSON.stringify(x.hasil)}`).join("\n") : "";
@@ -540,6 +545,7 @@ function buatHandler(deps) {
   }
 
   let cacheKonten = null;
+  let laptopLambatSampai = 0;
   async function ambilKonten() {
     if (cacheKonten && now() - cacheKonten.t < 5 * 60 * 1000) return cacheKonten.v;
     let v = null;
@@ -560,7 +566,9 @@ function buatHandler(deps) {
     const tamu = ctx.kontak;
     const hasilAlat = [];
     for (let putaran = 0; putaran <= MAKS_PUTARAN_ALAT; putaran++) {
-      const tunggu = Math.min(putaran === 0 ? 14000 : 13000, ctx.sisa() - 20000); // sisakan waktu untuk cadangan Gemini
+      // 2026-12-17: putaran kedua tamu Andita butuh 13,2 dtk (batas lama 13 dtk) -> jatuh ke Gemini. Batas dilonggarkan;
+      // cadangan Gemini tetap dapat >= 18 dtk (Gemini reasoning low biasanya < 8 dtk).
+      const tunggu = Math.min(putaran === 0 ? 18000 : 17000, ctx.sisa() - 18000);
       if (tunggu < 4000) throw new Error("waktu laptop habis");
       const teks = await kirimLaptop(db, pesanLaptopChat(katalog, riwayat, hasilAlat, now(), konten, tamu), tunggu);
       const j = bacaBalasanLaptop(teks);
@@ -652,11 +660,17 @@ function buatHandler(deps) {
     let balasan = null, lewat = "", galat = false;
     try {
       const [katalog, konten] = await Promise.all([ambilKatalog(db), ambilKonten()]);
-      if (await adaLaptop(db, now())) {
+      // Pemutus: bila laptop baru saja kehabisan waktu (mis. Wi-Fi resto padat), lewati laptop 3 menit supaya tamu
+      // berikutnya tidak ikut menunggu 18 dtk sia-sia sebelum dijawab cadangan.
+      if (now() >= laptopLambatSampai && await adaLaptop(db, now())) {
         try { balasan = await giliranLaptop(db, katalog, riwayat, ctx, konten); lewat = "laptop"; }
-        catch (e) { logger.warn("asisten: jalur laptop gagal, pakai Gemini:", e && e.message); }
+        catch (e) {
+          logger.warn("asisten: jalur laptop gagal, pakai Gemini:", e && e.message);
+          if (/timeout|waktu laptop habis/.test(String(e && e.message))) laptopLambatSampai = now() + 3 * 60 * 1000;
+        }
       }
       if (balasan == null) { balasan = await giliranGemini(db, katalog, riwayat, ctx, konten); lewat = "gemini"; }
+      balasan = rapikanSapaan(balasan);
     } catch (err) {
       logger.error("asisten reservasi gagal:", err);
       galat = true;

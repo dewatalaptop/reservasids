@@ -57,10 +57,10 @@ const gemini = (balas) => async () => ({ ok: true, data: { choices: [{ message: 
   const dilihat = [];
   const callAi = async (body) => { dilihat.push(body); return { ok: true, data: { choices: [{ message: { content: "jawab:" + body.messages.filter((m) => m.role === "user").map((m) => m.content).join("|") } }] } }; };
   const h = buatHandler({ admin: adm(db), callAi, logger, crypto, now: () => NOW, adaLaptop: async () => false });
-  let r = await kirim(h, SID_A, "saya Budi, 28 orang");
+  let r = await kirim(h, SID_A, "aku Budi, 28 orang");
   assert.strictEqual(r.body.lewat, "gemini");
   r = await kirim(h, SID_A, "tanggal 20 Desember");
-  assert.strictEqual(r.body.reply, "jawab:saya Budi, 28 orang|tanggal 20 Desember", "sesi A mengingat riwayatnya sendiri");
+  assert.strictEqual(r.body.reply, "jawab:aku Budi, 28 orang|tanggal 20 Desember", "sesi A mengingat riwayatnya sendiri");
   r = await kirim(h, SID_B, "halo");
   assert.strictEqual(r.body.reply, "jawab:halo", "sesi B tidak melihat riwayat sesi A");
   assert(!/Custom/.test(dilihat[0].messages[0].content.split("DAFTAR PAKET MENU")[1]));
@@ -180,12 +180,17 @@ const gemini = (balas) => async () => ({ ok: true, data: { choices: [{ message: 
     assert.strictEqual(dbI.store["asisten_sesi/" + SID_A].pesan.length, 4, "riwayat tidak dobel"); }
 
   // batas waktu: laptop lambat tidak membuat fungsi melewati 60 dtk
-  { let t = NOW; const opsi = [];
+  { let t = NOW; const opsi = []; let keLaptop = 0;
     const hT = buatHandler({ admin: adm(fakeDb(DATA())), logger, crypto, now: () => t, adaLaptop: async () => true,
-      kirimLaptop: async (_d, _u, ms) => { t += ms; throw new Error("laptop timeout"); },
-      callAi: async (_b, o) => { opsi.push(o); return { ok: true, data: { choices: [{ message: { content: "ok" } }] } }; } });
+      kirimLaptop: async (_d, _u, ms) => { keLaptop++; assert(ms <= 18000, "tunggu laptop <= 18 dtk"); t += ms; throw new Error("laptop timeout"); },
+      callAi: async (_b, o) => { opsi.push(o); return { ok: true, data: { choices: [{ message: { content: "Baik kak, saya cek dulu" } }] } }; } });
     r = await kirim(hT, SID_A, "halo");
-    assert.strictEqual(r.body.lewat, "gemini"); assert(opsi[0].geminiMs + opsi[0].zaiMs <= 48000 - 12000, "sisa waktu dibagi untuk Gemini + z.ai"); }
+    assert.strictEqual(r.body.lewat, "gemini"); assert(opsi[0].geminiMs + opsi[0].zaiMs <= 48000 - 12000, "sisa waktu dibagi untuk Gemini + z.ai");
+    assert(opsi[0].geminiMs >= 8000, "Gemini tetap dapat waktu cukup");
+    assert.strictEqual(r.body.reply, "Baik kak, kami cek dulu", "'saya' diganti 'kami'");
+    // pemutus: laptop baru saja kehabisan waktu -> pesan berikutnya langsung ke cadangan, 3 menit kemudian dicoba lagi
+    t += 1000; r = await kirim(hT, SID_A, "lagi"); assert.strictEqual(keLaptop, 1, "laptop dilewati sementara"); assert.strictEqual(r.body.lewat, "gemini");
+    t += 4 * 60 * 1000; await kirim(hT, SID_A, "nanti"); assert.strictEqual(keLaptop, 2, "laptop dicoba lagi setelah 3 menit"); }
   console.log("ok kontak ketat, satu kartu per tamu, idempoten, batas waktu");
 
   // Storage slidemonitor / Firebase Storage tidak pernah dipakai
