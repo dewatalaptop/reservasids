@@ -91,6 +91,10 @@ function tanggalPanjang(iso) {
   return `${HARI[d.getUTCDay()]}, ${d.getUTCDate()} ${BULAN[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
 }
 
+function selisihHari(dari, ke) {
+  return Math.round((Date.parse(ke + "T00:00:00Z") - Date.parse(dari + "T00:00:00Z")) / 86400000);
+}
+
 function wibParts(now = Date.now()) {
   const w = new Date(now + 7 * 3600 * 1000);
   return { jam: w.getUTCHours(), menit: w.getUTCMinutes(), hari: w.getUTCDay() };
@@ -163,7 +167,9 @@ const BATAS_KERAS = [
   "- Untuk memesan, tamu mengisi form " + URL_FORM + " . Cukup bagikan alamat itu, jangan meminta data pribadi apa pun di chat (nama dan nomor WhatsApp tamu sudah tercatat oleh sistem).",
   "- Bila tamu bertanya menu/paket/daftar harga makanan, paket jeep, atau ingin melihat tempat/foto, panggil alat tampilkan supaya gambar dan tautan dari website utama muncul di chat; beri pengantar 1-2 kalimat saja. Untuk harga satu menu reguler tertentu, jawab langsung dari KONTEN SITUS UTAMA lalu tawarkan tautannya. Jam buka = INFO UMUM (06.00-22.00, Sawah Senja mulai 15.00).",
   "- Jangan menulis URL gambar sendiri; gambar tampil otomatis lewat alat tampilkan. Boleh menyebut alamat website utama.",
-  "- Jangan memakai format tebal (**) atau judul markdown."
+  "- Jangan memakai format tebal (**) atau judul markdown.",
+  "",
+  "KOMUNIKATIF (wajib): jangan pernah berhenti di jawaban buntu. Bila sesuatu tidak bisa/ belum pasti: (1) jelaskan singkat alasannya, (2) beri yang MASIH bisa (tempat lain, jam/tanggal lain, paket lain, datang langsung), (3) tutup dengan satu langkah lanjut yang jelas atau satu pertanyaan. Ikuti arahanMendesak / arahanPenuh / catatanPorsi dari HASIL ALAT bila ada. Bila hasil alat berisi sudahDiteruskan, katakan bahwa permintaan sudah kami teruskan ke admin."
 ].join("\n");
 
 function bagianTetap() {
@@ -178,6 +184,8 @@ function konteksDinamis(katalog, now = Date.now(), konten = null, tamu = null) {
   const sapa = tamu && tamu.nama ? `Nama tamu: ${tamu.nama} (sapa "kak ${String(tamu.nama).split(" ")[0]}" secukupnya, jangan di setiap kalimat).` : "";
   return [
     sapa,
+    `KALENDER (pakai ini, jangan menghitung hari sendiri): ` + [0, 1, 2, 3, 4, 5, 6, 7].map((i) => (i === 0 ? "hari ini " : i === 1 ? "besok " : i === 2 ? "lusa " : "") + tanggalPanjang(addDays(iso, i))).join("; ") +
+      `. Reservasi normal paling cepat untuk ${tanggalPanjang(addDays(iso, 3))} (H-3); tanggal sebelum itu = MENDESAK.`,
     `Hari ini ${tanggalPanjang(iso)}, pukul ${hh} WIB. Jam kerja admin 09.00-16.00 WIB; saat ini admin ${buka ? "sedang dalam jam kerja (balasan tim bisa beberapa menit sampai satu jam)" : "di luar jam kerja (tim membalas pada jam kerja berikutnya, mulai pukul 09.00 WIB)"}.`,
     "",
     teksKatalog(katalog),
@@ -379,7 +387,17 @@ async function alatCekKetersediaan(db, katalog, args, now) {
   if (!(jumlah > 0 && jumlah <= 2000)) return { error: "Jumlah orang tidak valid." };
   const hariIni = todayWIB(now);
   if (tanggal < hariIni) return { error: "Tanggal sudah lewat." };
-  if (tanggal > addDays(hariIni, 540)) return { error: "Tanggal terlalu jauh; arahkan tamu ke form atau tim." };
+  if (tanggal === hariIni) {
+    // Hari ini: jam yang sudah lewat tidak berguna dicek (2026-12-17: pukul 21.00 bot mengecek jam 12.00 hari ini).
+    const { jam: jj, menit: mm } = wibParts(now);
+    const sekarang = String(jj).padStart(2, "0") + ":" + String(mm).padStart(2, "0");
+    const jamPad = jam.padStart(5, "0");
+    if (jamPad <= sekarang) {
+      return { error: `Jam ${jamPad.replace(":", ".")} hari ini sudah lewat (sekarang pukul ${sekarang.replace(":", ".")} WIB, resto tutup 22.00). ` +
+        "Tanyakan jam berapa tamu ingin datang, atau tawarkan besok/tanggal lain. Jangan menyebut tempat kosong untuk jam yang sudah lewat." };
+    }
+  }
+  if (tanggal > addDays(hariIni, 366)) return { error: "Tanggal lebih dari setahun ke depan; form reservasi juga belum menerimanya. Tawarkan teruskan ke tim." };
 
   const [dikonfirmasi, menunggu, status] = await Promise.all([
     db.collection("reservations").where("date", "==", tanggal).get(),
@@ -399,14 +417,29 @@ async function alatCekKetersediaan(db, katalog, args, now) {
     if (sisa >= jumlah) cocok.push({ tempat: t.nama, sisaKursi: sisa });
     else tidak.push(`${t.nama}: sisa ${Math.max(0, sisa)} kursi pada jam itu`);
   }
-  return {
+  const selisih = selisihHari(hariIni, tanggal);
+  const hasil = {
     tanggal: tanggalPanjang(tanggal),
+    selisihHari: selisih,
     jamDicek: jam,
     jumlah,
     tempatTersedia: cocok,
     tempatTidakCocok: tidak.slice(0, 12),
     catatan: "Gambaran saat ini, bukan jaminan. Tempat baru aman setelah DP diterima admin."
   };
+  if (selisih < 3) {
+    hasil.mendesak = true;
+    hasil.arahanMendesak = `Tanggal ini ${selisih === 0 ? "hari ini" : selisih === 1 ? "besok" : "lusa"}, sudah lewat batas reservasi H-3. ` +
+      "JANGAN cuma menyuruh isi form. Sampaikan dengan ramah: (1) batas normal reservasi H-3 sehingga belum bisa kami pastikan, " +
+      "(2) sistem SUDAH OTOMATIS meneruskan ke tim dan admin akan menghubungi lewat WhatsApp ke nomor yang tamu isi " +
+      "(dalam jam kerja: secepatnya; di luar jam kerja: mulai pukul 09.00 WIB), (3) sebut tempat yang masih kosong bila ada, " +
+      "(4) tawarkan alternatif: tanggal mulai " + tanggalPanjang(addDays(hariIni, 3)) + " yang bisa diproses normal" +
+      (jumlah < 20 ? ", atau datang langsung tanpa reservasi dan pesan menu di lokasi" : " (rombongan 20 orang atau lebih: JANGAN menyarankan datang langsung tanpa reservasi)") +
+      ", lalu (5) tanya 1 hal yang membantu admin, mis. rencana menu atau jam pasti.";
+  }
+  if (jumlah < 20) hasil.catatanPorsi = "Di bawah 20 orang tidak bisa prasmanan. Pilihan: Paket Rantang (min 10 porsi), Ingkung (1 paket 4 orang), Kembulan 1-2 (5 orang) / 3-6 (10 orang), atau menu reguler di lokasi.";
+  if (!cocok.length) hasil.arahanPenuh = "Tidak ada tempat yang cukup pada jam itu. Jangan berhenti di 'tidak ada': tawarkan jam lain (cek lagi), tanggal lain, atau teruskan ke tim untuk dicarikan solusi (mis. dibagi dua tempat).";
+  return hasil;
 }
 
 // Satu tamu = satu kartu "Perlu dibalas". Bila tamu yang sama sudah punya kartu terbuka, kartu itu diperbarui
@@ -517,6 +550,22 @@ function jalankanAlat(db, admin, katalog, nama, args, riwayat, sid, ipHash, now,
       if (nama === "cek_ketersediaan") {
         const h = await alatCekKetersediaan(db, katalog, args, now);
         if (h && !h.error) ctx.cek = { tanggal: String(args.tanggal || ""), jumlah: parseInt(args.jumlah, 10) || 0, jam: String(args.jam || "") };
+        if (h && h.mendesak) {
+          // Pengaman: permintaan lewat H-3 SELALU sampai ke admin, tidak bergantung pada keputusan model (2026-12-17:
+          // tamu 100 orang untuk besok tidak diteruskan karena kartu lama sudah ditandai selesai).
+          const ringkasan = `MENDESAK (lewat H-3): ${h.jumlah} orang, ${h.tanggal} jam ${h.jamDicek}. ` +
+            (h.tempatTersedia.length ? "Tempat kosong saat dicek: " + h.tempatTersedia.map((t) => t.tempat).join(", ") + "." : "Tidak ada tempat cukup saat dicek.");
+          try {
+            const sudah = sid ? await db.collection("asisten_eskalasi").where("sessionId", "==", sid).get() : { docs: [] };
+            const kunciSama = `${h.jumlah} orang, ${h.tanggal} jam ${h.jamDicek}`;
+            const kembar = sudah.docs.some((d) => String(d.get("ringkasan") || "").includes(kunciSama));
+            if (!kembar) {
+              const t = await alatTeruskan(db, admin, { ringkasan }, riwayat, ipHash, sid, ctx.kontak);
+              if (t && t.ok) { ctx.diteruskan = true; if (t.baru && notifikasi) { try { await notifikasi({ nama: ctx.kontak && ctx.kontak.nama, ringkasan }); } catch (e) { /* abaikan */ } } }
+            } else ctx.diteruskan = true;
+            h.sudahDiteruskan = true;
+          } catch (e) { logger.warn("asisten: teruskan otomatis gagal:", e && e.message); }
+        }
         return h;
       }
       if (nama === "tampilkan") { const h = alatTampilkan(konten, katalog, args, ctx); if (h && h.ok) ctx.tampil.add(String(args.topik)); return h; }
@@ -677,7 +726,10 @@ function buatHandler(deps) {
       balasan = `Maaf kak, asisten kami sedang kendala. Silakan isi form reservasi di ${URL_FORM} atau hubungi tim kami lewat WhatsApp pada jam kerja (09.00-16.00 WIB) 🙏`;
     }
 
-    if (!galat && !(sesiLama && sesiLama.diteruskan) && bohongTeruskan(balasan, ctx.diteruskan)) {
+    // Penjaga janji: dulu dilewati bila sesi PERNAH diteruskan, sehingga setelah admin menandai kartu "selesai",
+    // permintaan baru tamu yang dijanjikan "kami teruskan" tidak sampai ke admin. Sekarang hanya dilewati bila
+    // masih ada kartu terbuka (alatTeruskan akan menggabungkan ke kartu itu, jadi tidak ada kartu kembar).
+    if (!galat && bohongTeruskan(balasan, ctx.diteruskan)) {
       try {
         const terakhirTamu = riwayat.filter((m) => m.role === "user").slice(-1)[0];
         const ring = "Otomatis (bot menjanjikan meneruskan): " + bersihkanTeks(terakhirTamu && terakhirTamu.content, 300);

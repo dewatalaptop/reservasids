@@ -132,6 +132,37 @@ const gemini = (balas) => async () => ({ ok: true, data: { choices: [{ message: 
   assert.deepStrictEqual(sesi.minat, { tanggal: "2026-12-20", jumlah: 28, jam: "12:30" }); assert.strictEqual(sesi.tahap, 4);
   console.log("ok kontak wajib, tahap, minat");
 
+  // lewat H-3: hasil cek berisi arahan mendesak + server SELALU meneruskan (walau kartu lama sudah selesai), tanpa kembar
+  { const dataU = DATA(); dataU.asisten_eskalasi = [{ id: "lama", sessionId: SID_B, status: "selesai", ringkasan: "Tanya menu" }];
+    const dbU = fakeDb(dataU); const notifU = []; const dilihatAlat = [];
+    const hU = buatHandler({ admin: adm(dbU), callAi: gemini("x"), logger, crypto, now: () => NOW, adaLaptop: async () => true, notifikasi: async (x) => { notifU.push(x); },
+      kirimLaptop: async (_d, user) => { const m = /HASIL ALAT:\n([\s\S]*?)\n\n/.exec(user + "\n\n"); if (m) { dilihatAlat.push(m[1]); return '{"balas":"Mohon maaf kak, untuk besok sudah lewat H-3, sudah kami teruskan ke admin ya kak"}'; }
+        return '{"alat":"cek_ketersediaan","tanggal":"2026-12-17","jumlah":100,"jam":"10:00"}'; } });
+    r = await kirim(hU, SID_B, "besok 100 orang jam 10 bisa?");
+    assert(/"mendesak":true/.test(dilihatAlat[0]) && /arahanMendesak/.test(dilihatAlat[0]) && /sudahDiteruskan/.test(dilihatAlat[0]), "model menerima arahan mendesak");
+    const baru = dataU.asisten_eskalasi.filter((k) => k.status === "baru");
+    assert.strictEqual(baru.length, 1, "kartu mendesak baru dibuat walau kartu lama selesai"); assert(/MENDESAK/.test(baru[0].ringkasan) && /100 orang/.test(baru[0].ringkasan));
+    assert.strictEqual(notifU.length, 1, "admin dapat notifikasi"); assert.strictEqual(r.body.diteruskan, true);
+    await kirim(hU, SID_B, "jadi gimana kak?");
+    assert.strictEqual(dataU.asisten_eskalasi.filter((k) => k.status === "baru").length, 1, "cek ulang yang sama tidak membuat kartu kembar");
+    assert.strictEqual(notifU.length, 1);
+    // H-4 bukan mendesak, < 20 orang dapat catatan porsi
+    const h4 = await alatCekKetersediaan(fakeDb(DATA()), { tempat: [{ nama: "Pondok 1", kapasitas: 30 }] }, { tanggal: "2026-12-20", jumlah: 8 }, NOW);
+    assert(!h4.mendesak && /Rantang/.test(h4.catatanPorsi), "H-4 normal, porsi kecil diberi pilihan paket");
+    const penuh = await alatCekKetersediaan(fakeDb(DATA()), { tempat: [{ nama: "Pondok 1", kapasitas: 30 }] }, { tanggal: "2026-12-20", jumlah: 300 }, NOW);
+    assert(penuh.arahanPenuh, "tidak ada tempat -> arahan alternatif");
+    // hari ini pukul 23.30 WIB: jam 12.00 sudah lewat -> tidak boleh dilaporkan ada tempat
+    const lewat = await alatCekKetersediaan(fakeDb(DATA()), { tempat: [{ nama: "Pondok 1", kapasitas: 30 }] }, { tanggal: "2026-12-16", jumlah: 7, jam: "12:00" }, NOW);
+    assert(lewat.error && /sudah lewat/.test(lewat.error) && /23\.30/.test(lewat.error), "jam lewat hari ini ditolak");
+    const nanti = await alatCekKetersediaan(fakeDb(DATA()), { tempat: [{ nama: "Pondok 1", kapasitas: 30 }] }, { tanggal: "2026-12-16", jumlah: 7, jam: "23:45" }, NOW);
+    assert(!nanti.error && nanti.mendesak, "jam yang belum lewat tetap dicek");
+    const besar = await alatCekKetersediaan(fakeDb(DATA()), { tempat: [{ nama: "Lantai 3", kapasitas: 350 }] }, { tanggal: "2026-12-17", jumlah: 100 }, NOW);
+    assert(/JANGAN menyarankan datang langsung/.test(besar.arahanMendesak), "rombongan besar tidak disuruh datang langsung");
+    const sys = buatSystemPrompt({ menus: [], tempat: [] }, NOW);
+    assert(/besok Kamis, 17 Desember 2026/.test(sys) && /lusa Jumat, 18 Desember 2026/.test(sys), "kalender hari benar");
+    assert(/paling cepat untuk Sabtu, 19 Desember 2026/.test(sys)); }
+  console.log("ok mendesak lewat H-3, kalender, arahan alternatif");
+
   // penjaga: bot berjanji meneruskan tapi tidak memanggil alat -> server meneruskan
   assert(bohongTeruskan("Permintaan kak Uji sudah kami teruskan ke tim 🙏", false));
   assert(bohongTeruskan("Kami teruskan dulu ke admin ya kak", false));
@@ -165,10 +196,16 @@ const gemini = (balas) => async () => ({ ok: true, data: { choices: [{ message: 
     // sudah ditangani admin -> pertanyaan baru membuat kartu baru
     kartu[0].status = "selesai"; await kirim(hE, SID_A, "lagi");
     assert.strictEqual(data.asisten_eskalasi.filter((x) => x.sessionId === SID_A).length, 2); assert.strictEqual(nt.length, 2);
-    // penjaga tidak membuat kartu lagi saat bot hanya mengingatkan bahwa pesan sudah diteruskan
-    const dbP = fakeDb(DATA()); dbP.store["asisten_sesi/" + SID_B] = { nama: "Budi", nomorWa: "6281234567890", diteruskan: true, tahap: 5, pesan: [] };
-    await kirim(buatHandler({ admin: adm(dbP), callAi: gemini("Pesan kakak sudah kami teruskan ke tim ya 🙏"), logger, crypto, now: () => NOW, adaLaptop: async () => false }), SID_B, "kapan dibalas?", null);
-    assert.strictEqual(dbP.writes.length, 0, "penjaga diam bila sesi sudah pernah diteruskan");
+    // penjaga saat bot mengingatkan "sudah diteruskan": kartu masih terbuka -> digabung (tanpa kartu/push baru);
+    // kartu sudah ditandai selesai oleh admin -> kartu baru, karena tamu masih menunggu
+    const dataP = DATA(); dataP.asisten_eskalasi = [{ id: "k1", sessionId: SID_B, status: "baru", ringkasan: "Minta diskon", jumlahTerusan: 1 }];
+    const dbP = fakeDb(dataP); dbP.store["asisten_sesi/" + SID_B] = { nama: "Budi", nomorWa: "6281234567890", diteruskan: true, tahap: 5, pesan: [] };
+    const hP = buatHandler({ admin: adm(dbP), callAi: gemini("Pesan kakak sudah kami teruskan ke tim ya 🙏"), logger, crypto, now: () => NOW, adaLaptop: async () => false });
+    await kirim(hP, SID_B, "kapan dibalas?", null);
+    assert.strictEqual(dbP.writes.length, 0, "kartu terbuka: tidak ada kartu baru"); assert.strictEqual(dataP.asisten_eskalasi[0].jumlahTerusan, 2, "kartu terbuka diperbarui");
+    dataP.asisten_eskalasi[0].status = "selesai";
+    await kirim(hP, SID_B, "halo masih belum dibalas", null);
+    assert.strictEqual(dbP.writes.length, 1, "kartu lama selesai: tamu yang masih menunggu muncul lagi di dasbor");
   }
 
   // pesan yang dikirim ulang (koneksi tamu putus) tidak diproses dua kali
