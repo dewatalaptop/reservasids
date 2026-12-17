@@ -23,7 +23,12 @@ const MODEL_CHAT = process.env.ASISTEN_CHAT_MODEL || "haiku";
 const BATAS_CHAT_MS = 19000;
 const MODEL = process.env.ASISTEN_MODEL || "haiku";
 const SIAGA = 2, BATAS_JAWAB_MS = 9000, DETAK_MS = 20000;
-const CLAUDE = process.env.CLAUDE_EXE || path.join(process.env.APPDATA || "", "npm", "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe");
+// Salinan Claude khusus asisten (%USERPROFILE%\.claude-asisten\claude.exe), terpisah dari instalasi npm: 2026-12-17 10.09
+// pembaruan otomatis Claude Code terunduh setengah (Wi-Fi lambat) sehingga bin/claude.exe tinggal stub dan asisten
+// mati ("spawn UNKNOWN"). Salinan ini hanya diganti lewat perbarui-claude.cmd setelah versi baru terbukti jalan.
+const CLAUDE_TETAP = path.join(process.env.USERPROFILE || "", ".claude-asisten", "claude.exe");
+const CLAUDE = process.env.CLAUDE_EXE || (fs.existsSync(CLAUDE_TETAP) ? CLAUDE_TETAP
+  : path.join(process.env.APPDATA || "", "npm", "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe"));
 const KERJA = path.join(__dirname, "kerja"); fs.mkdirSync(KERJA, { recursive: true }); // folder kosong: tidak ada CLAUDE.md yang ikut terbaca
 const LOG = path.join(__dirname, "asisten.log");
 
@@ -51,7 +56,17 @@ const semuaPool = [poolCatatan, poolChat];
 function buatSiaga(pool) {
   const args = ["-p", "--model", pool.model, "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence",
     "--exclude-dynamic-system-prompt-sections", "--system-prompt", pool.prompt, "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"];
-  const p = spawn(CLAUDE, args, { cwd: KERJA, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+  let p;
+  try { p = spawn(CLAUDE, args, { cwd: KERJA, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] }); }
+  catch (e) {
+    // Jangan sampai seluruh asisten mati karena satu proses gagal dinyalakan (mis. claude.exe sedang diganti).
+    log("Claude gagal dinyalakan:", e.message);
+    if (!claudeRusak) { claudeRusak = true; detak(true).catch(() => {}); } // server langsung pakai Gemini
+    const mati = { prompt: pool.prompt, lahir: Date.now(), mati: true, tunggu: null, buf: "", err: e.message,
+      p: { pid: 0, kill() {}, stdin: { write() {} } } };
+    return mati;
+  }
+  if (claudeRusak) { claudeRusak = false; log("Claude bisa dinyalakan lagi."); detak(true).catch(() => {}); }
   // Proses siaga yang sedang dinyalakan tidak boleh merebut CPU dari proses yang sedang menjawab tamu
   // (laptop i5-4210U 2 inti): prioritas rendah dulu, dinaikkan saat dipakai (lihat tanyaClaude).
   setPrioritas(p.pid, os.constants.priority.PRIORITY_BELOW_NORMAL);
@@ -69,6 +84,7 @@ function buatSiaga(pool) {
   p.on("close", () => { s.mati = true; if (s.tunggu) { const t = s.tunggu; s.tunggu = null; t({ is_error: true, result: "proses Claude berhenti: " + s.err.trim().slice(-200) }); } });
   return s;
 }
+let claudeRusak = false; // true bila claude.exe tidak bisa dinyalakan -> detak melapor aktif:false
 function setPrioritas(pid, prio) { try { if (pid) os.setPriority(pid, prio); } catch { /* proses sudah selesai */ } }
 let sedangMenjawab = 0; // jumlah proses Claude yang sedang menjawab (catatan + chat)
 function isiKolam(pool) {
@@ -89,6 +105,7 @@ function ambilSiaga(pool) {
 }
 function tanyaClaude(pool, user, batasMs = BATAS_JAWAB_MS) {
   const s = ambilSiaga(pool);
+  if (s.mati) { setTimeout(() => isiKolam(pool), 3000); return Promise.reject(new Error("Claude tidak bisa dinyalakan: " + String(s.err).slice(0, 120))); }
   setPrioritas(s.p.pid, os.constants.priority.PRIORITY_HIGH);
   sedangMenjawab++;
   let beres = false;
@@ -178,10 +195,10 @@ function pantauChat() {
 }
 
 // ---------- detak "laptop hidup" ----------
-const detak = (aktif = true) => Promise.all([
+const detak = (aktifMinta = true) => { const aktif = aktifMinta && !claudeRusak; return Promise.all([
   db.doc(STATUS).set({ lastSeen: admin.firestore.FieldValue.serverTimestamp(), aktif, model: MODEL, versi: 1 }, { merge: true }),
   db.doc(STATUS_CHAT).set({ lastSeen: admin.firestore.FieldValue.serverTimestamp(), aktif, model: MODEL_CHAT, versi: 1 }, { merge: true })
-]);
+]); };
 async function berhenti() {
   log("Asisten dimatikan.");
   try { await detak(false); } catch { /* */ }
@@ -190,7 +207,9 @@ async function berhenti() {
   process.exit(0);
 }
 process.on("SIGINT", berhenti); process.on("SIGTERM", berhenti); process.on("SIGHUP", berhenti);
-setPrioritas(process.pid, os.constants.priority.PRIORITY_ABOVE_NORMAL); // antrean Firestore tetap sigap walau laptop dipakai kerja
+setPrioritas(process.pid, os.constants.priority.PRIORITY_ABOVE_NORMAL);
+// Catat penyebab bila asisten mati mendadak (dulu mati tanpa jejak); penjaga Task Scheduler menyalakannya lagi.
+process.on("uncaughtException", (e) => { log("GALAT FATAL:", (e && e.stack) || e); try { fs.unlinkSync(KUNCI_PROSES); } catch { /* */ } process.exit(1); }); // antrean Firestore tetap sigap walau laptop dipakai kerja
 
 let unsub, unsubChat;
 (async () => {
@@ -200,7 +219,7 @@ let unsub, unsubChat;
   await detak(true);
   setInterval(() => detak(true).catch((e) => log("Detak gagal:", e.message)), DETAK_MS);
   // proses siaga yang terlalu lama (>10 menit) diganti supaya tidak basi
-  setInterval(() => { if (sedangMenjawab > 0) return; for (const pool of semuaPool) { const tua = pool.kolam.find((s) => Date.now() - s.lahir > 600000); if (tua) { try { tua.p.kill(); } catch { /* */ } tua.mati = true; isiKolam(pool); } } }, 60000);
+  setInterval(() => { if (claudeRusak) { semuaPool.forEach(isiKolam); return; } if (sedangMenjawab > 0) return; for (const pool of semuaPool) { const tua = pool.kolam.find((s) => Date.now() - s.lahir > 600000); if (tua) { try { tua.p.kill(); } catch { /* */ } tua.mati = true; isiKolam(pool); } } }, 60000);
   unsub = pantau();
   unsubChat = pantauChat();
   log("Siap. Biarkan jendela ini terbuka. Tekan Ctrl+C untuk berhenti.");
