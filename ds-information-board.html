@@ -429,6 +429,19 @@
       margin-top: 6px; display: block;
     }
 
+    .cmenu-calc { display:block; font-size:0.72rem; color:#888; font-weight:400; }
+    .cmenu-nol  { color:#b91c1c; font-weight:600; }
+    .cashier-menu-item.cmenu-sum { border-top:2px solid #e5e7eb; margin-top:4px; padding-top:6px; font-weight:700; }
+    .cashier-alert { margin:8px 16px 0; padding:8px 10px; background:#fee2e2; border:1px solid #fca5a5; color:#b91c1c; border-radius:8px; font-size:0.8rem; font-weight:700; }
+    .cashier-note-box.cashier-note-aman { background:#f2fbfa; border-color:#a7f3d0; }
+    .cashier-note-box.cashier-note-aman .cashier-note-title, .cashier-note-box.cashier-note-aman .cashier-note-warning { color:#0f766e; }
+    .note-lines { display:flex; flex-direction:column; gap:4px; }
+    .nl-line { font-size:0.88rem; color:#444; line-height:1.45; word-break:break-word; }
+    .nl-chip { display:inline-block; font-size:0.68rem; font-weight:700; padding:1px 7px; border-radius:10px; margin-left:4px; vertical-align:middle; white-space:normal; }
+    .nl-ok   { background:#d1fae5; color:#047857; }
+    .nl-sub  { background:#dbeafe; color:#1d4ed8; }
+    .nl-warn { background:#fee2e2; color:#b91c1c; }
+    .nl-line.nl-cek { background:#fff1f2; border-left:3px solid #ef4444; padding:3px 6px; border-radius:4px; }
     .cashier-empty {
       text-align: center; padding: 40px 20px; color: #999;
     }
@@ -727,8 +740,7 @@
     // ✅ Extra dari catatan tambahan ikut dihitung -- KECUALI menu yang sudah ada di pesanan
     // (mis. sudah ditambahkan admin lewat popup AI): kalau tidak, kasir menghitungnya dua kali.
     if (r.tambahan) {
-      const sudahDipesan = new Set((r.menus || []).map(m => String((m && m.name) || '').trim().toLowerCase()));
-      const extras = parseExtraOrdersFromNotes(r.tambahan).filter(item => !sudahDipesan.has(item.name.trim().toLowerCase()));
+      const extras = extrasFor(r);
       extras.forEach(item => {
         const harga = getPriceByName(item.name);
         const qty   = item.quantity || 1;
@@ -1047,6 +1059,225 @@
   }
 
   // ============================================================
+  // RESEP, KOMPONEN & CATATAN
+  // Satu sumber hitungan untuk tab Dapur dan Kasir. Aturannya:
+  //  - Komponen paket dibaca dari daftar "details" menu, termasuk jumlah per paket ("Nasi putih 5"),
+  //    nama yang beda tulisan digabung (Sambel/Sambal), baris sampah dibuang.
+  //  - Item yang dipesan terpisah (mis. Semangka, Mendoan, tambahan dari admin) ikut dihitung sebagai komponen.
+  //  - Catatan "X diganti Y" mengurangi X dan menambah Y.
+  //  - Baris catatan yang tidak bisa dihitung otomatis DITANDAI "belum terhitung", tidak dibiarkan diam-diam.
+  // ============================================================
+  const ALIAS_KOMPONEN = { 'nasi': 'nasi putih', 'air mineral': 'air mineral cup', 'pisgor': 'pisang goreng' };
+  function normKey(s) {
+    let k = String(s || '').toLowerCase().replace(/\s+/g, ' ').trim();
+    k = k.replace(/\bsambel\b/g, 'sambal').replace(/\bsup\b/g, 'sop').replace(/\basam\b/g, 'asem');
+    return ALIAS_KOMPONEN[k] || k;
+  }
+  function displayName(s) { s = String(s || '').trim().replace(/\bsambel\b/gi, 'sambal').replace(/\bsup\b/gi, 'sop'); return s.charAt(0).toUpperCase() + s.slice(1); }
+
+  const _recipeCache = {};
+  function pushKomponen(out, t) {
+    t = String(t || '').trim();
+    if (!t) return;
+    if (/^[*(]/.test(t) || /^durasi\b/i.test(t) || /^(free\s+)?tiket\b/i.test(t) ||
+        /tanpa detail menu|detail menu di bagian catatan/i.test(t)) return;
+    let note = '', per = 1;
+    const pm = /\s*(\([^)]*\))\s*$/.exec(t);
+    if (pm) { note = pm[1]; t = t.slice(0, pm.index).trim(); }
+    const nm = /^(.*\S)\s+(\d{1,3})$/.exec(t);
+    if (nm) { t = nm[1]; per = parseInt(nm[2]); }
+    t = t.replace(/\/+\s*$/, '').trim();
+    if (!t) return;
+    out.push({ name: t, per, choice: t.indexOf('/') >= 0, note });
+  }
+  function parseRecipe(menuName) {
+    if (_recipeCache[menuName]) return _recipeCache[menuName];
+    const raw = (menuDetailsCache[menuName] || []).map(s => String(s).trim()).filter(Boolean);
+    // Sambung potongan yang tanda kurungnya belum tertutup (mis. Paket Rantang: "(nasi", "...", "kerupuk)").
+    const joined = [];
+    let buf = '';
+    raw.forEach(s => {
+      buf = buf ? buf + ', ' + s : s;
+      if ((buf.match(/\(/g) || []).length <= (buf.match(/\)/g) || []).length) { joined.push(buf); buf = ''; }
+    });
+    if (buf) joined.push(buf);
+    const out = [];
+    joined.forEach(t => {
+      const m = /^[^()]*\((.+)\)\s*$/.exec(t);
+      if (m && m[1].indexOf(',') >= 0 && /^paket/i.test(t)) m[1].split(',').forEach(x => pushKomponen(out, x));
+      else pushKomponen(out, t);
+    });
+    return (_recipeCache[menuName] = out);
+  }
+  // Sewa alat / fasilitas bukan pekerjaan dapur: tidak masuk daftar komponen.
+  const RE_BUKAN_MAKANAN = /\b(?:sewa|sound|soundsystem|mic|microfon|kipas|organ|singer|kursi|tiket)\b/i;
+  function isPackage(name) { return parseRecipe(String(name || '').trim()).length > 0; }
+
+  // Nama item hasil ketikan/AI sering kotor: "Nasi rb" (harga terpotong), "Soto ayam 40" (jumlah ikut nama).
+  function cleanItemName(name, qty) {
+    let n = String(name || '').trim().replace(/\s+/g, ' ').replace(/\s+rb$/i, '');
+    const m = /^(.*\S)\s+(\d{1,4})$/.exec(n);
+    if (m && parseInt(m[2]) === qty) n = m[1];
+    return n;
+  }
+
+  // Extra dari catatan, tanpa menu yang SUDAH ada di pesanan (kalau tidak terhitung dua kali).
+  function extrasFor(r) {
+    if (!r.tambahan) return [];
+    const sudah = new Set((r.menus || []).map(m => String((m && m.name) || '').trim().toLowerCase()));
+    return parseExtraOrdersFromNotes(r.tambahan).filter(e => !sudah.has(e.name.trim().toLowerCase()));
+  }
+
+  function reservationItems(r) {
+    const items = [];
+    if (r.menus && r.menus.length) {
+      r.menus.forEach(m => items.push({ name: String((m && m.name) || '').trim(), qty: parseInt(m.quantity) || 1 }));
+    } else if (r.menu) {
+      items.push({ name: String(r.menu).trim(), qty: 1 });
+    }
+    extrasFor(r).forEach(e => items.push({ name: e.name, qty: e.quantity || 1, extra: true }));
+    return items.filter(i => i.name);
+  }
+  // Item "dipesan terpisah" = bukan paket, bukan OTS/Custom, dan bukan sisa kalimat penggantian ("Teh diganti jeruk").
+  function isSeparateItem(it) {
+    return !isPackage(it.name) && !/^(ots|custom)$/i.test(it.name) && !/ganti/i.test(it.name) && !RE_BUKAN_MAKANAN.test(it.name);
+  }
+
+  function noteLines(text) {
+    return String(text || '').split(/\r?\n|•/).map(s => s.replace(/^\s*(?:[-–*·]+|\d+[.)])\s*/, '').replace(/[.,;]+$/, '').trim()).filter(Boolean);
+  }
+  const RE_GANTI = /^(.*?\S)\s+(?:di\s*)?ganti(?:kan)?\s*(?:dengan|jadi|menjadi|ke)?\s+(.+?)\s*$/i;
+  const RE_PAKET_AWAL = /^(?:untuk\s+)?paket\s+(?:\d+\s*rb|[a-z]\b)\s+/i;
+  const RE_JAM = /\b(?:jam|pukul)\b|\b\d{1,2}[.:]\d{2}\b/i;
+  const RE_FASILITAS = /sound|\bmic\b|microfon|mikrofon|kursi|meja|lantai|tempat|duduk|view|gamelan|baby|bayi|batita|lansia|prasmanan|crew|driver|wisuda|ibadah|dekat|satu|gabung|terima kasih|tolong|mohon|keluarga|posisi|set up|settup|kipas|spray|organ|singer/i;
+
+  function matchKomponenReservasi(r, fromText) {
+    const fk = normKey(fromText);
+    const items = reservationItems(r).filter(it => isPackage(it.name));
+    const all = [];
+    items.forEach(it => parseRecipe(it.name).forEach(c => { if (!c.choice) all.push({ pkg: it, comp: c, qty: it.qty * c.per, ck: normKey(c.name) }); }));
+    const toks = s => s.split(/[^a-z0-9]+/).filter(t => t.length >= 4);
+    const passes = [
+      x => x.ck === fk,
+      x => fk.length >= 3 && x.ck.length >= 3 && (x.ck.indexOf(fk) >= 0 || fk.indexOf(x.ck) >= 0),
+      x => toks(fk).some(t => toks(x.ck).indexOf(t) >= 0)
+    ];
+    for (const test of passes) {
+      const res = all.filter(test);
+      if (res.length) return new Set(res.map(x => x.ck)).size === 1 ? res : [];   // lebih dari satu kemungkinan = ambigu, jangan menebak
+    }
+    return [];
+  }
+
+  function analyzeReservation(r) {
+    if (r._an) return r._an;
+    const items = reservationItems(r);
+    const terpisah = items.filter(isSeparateItem).map(i => normKey(cleanItemName(i.name, i.qty))).filter(k => k.length >= 3);
+    const subs = [], lines = [], pilihan = {};
+    noteLines(r.tambahan).forEach(text => {
+      const g = RE_GANTI.exec(text);
+      if (g) {
+        const from = g[1].replace(/\s+nya$/i, '').replace(RE_PAKET_AWAL, '').trim();
+        let to = g[2].trim(), n = null;
+        const qm = /^(.*\S)\s+(\d{1,3})(?:\s*(?:pcs|porsi|pax|pack|buah|paket))?$/i.exec(to);
+        if (qm) { to = qm[1]; n = parseInt(qm[2]); }
+        // Pengganti lebih dari satu jenis dengan "&" / "dan" biasanya dibagi jumlahnya di baris lain: jangan ditebak.
+        const kacau = to.length > 40 || /\b(yg|yang)\b|\s&\s|\sdan\s/i.test(to);
+        const bagian = to.split(/\s*\+\s*|\s+plus\s+/i).map(x => x.trim().replace(/^buah\s+/i, '')).filter(Boolean);
+        const found = kacau ? [] : matchKomponenReservasi(r, from);
+        if (found.length) {
+          const sum = found.reduce((a, f) => a + f.qty, 0);
+          const qty = (n && n <= sum) ? n : sum;
+          const tos = bagian.map(nm => {
+            const tk = normKey(nm);
+            return { name: nm, add: !terpisah.some(k => tk.length >= 3 && (k === tk || k.indexOf(tk) >= 0 || tk.indexOf(k) >= 0)) };
+          });
+          subs.push({ from: found[0].comp.name, qty, tos });
+          lines.push({ text, status: 'ganti', detail: found[0].comp.name + ' -' + qty + ' \u2192 ' + tos.map(t => t.name + (t.add ? ' +' + qty : '')).join(', ') });
+        } else {
+          lines.push({ text, status: 'cek', detail: 'Penggantian tidak bisa dibaca otomatis' });
+        }
+        return;
+      }
+      const pm = /\b(?:pilih|memilih|pilihan)\b\s+(.+)$/i.exec(text);
+      if (pm) {
+        const pk = normKey(pm[1]);
+        let ketemu = false;
+        reservationItems(r).forEach(it => parseRecipe(it.name).forEach(c => {
+          if (!c.choice) return;
+          const alt = c.name.split('/').map(a => a.trim()).filter(Boolean).find(a => { const ak = normKey(a); return pk.length >= 3 && (ak.indexOf(pk) >= 0 || pk.indexOf(ak) >= 0); });
+          if (alt) { pilihan[normKey(c.name)] = alt; ketemu = true; }
+        }));
+        if (ketemu) { lines.push({ text, status: 'ganti', detail: 'Pilihan lauk terbaca' }); return; }
+      }
+      const tk = normKey(text), tkTanpaAngka = tk.replace(/\d+/g, '').replace(/\s+/g, ' ');
+      const masuk = items.some(i => { const k = normKey(cleanItemName(i.name, i.qty)); return k.length >= 3 && !/ganti/i.test(k) && (tk.indexOf(k) >= 0 || tkTanpaAngka.indexOf(k.replace(/\d+/g, '').replace(/\s+/g, ' ').trim()) >= 0); });
+      if (masuk) { lines.push({ text, status: 'masuk', detail: '' }); return; }
+      // Pelanggan menulis ulang isi paketnya sendiri ("nasi putih 40 porsi" untuk Paket B x40): sudah termasuk di paket.
+      const angka = /(\d{1,4})/.exec(text);
+      const dalamPaket = angka && items.some(i => parseInt(angka[1]) === i.qty && parseRecipe(i.name).some(c => { const ck = normKey(c.name); return !c.choice && ck.length >= 3 && tkTanpaAngka.indexOf(ck) >= 0; }));
+      if (dalamPaket) { lines.push({ text, status: 'masuk', detail: '' }); return; }
+      if (RE_JAM.test(text)) { lines.push({ text, status: 'info', detail: '' }); return; }
+      if (RE_FASILITAS.test(text)) { lines.push({ text, status: 'info', detail: '' }); return; }
+      if (/\d/.test(text) || /\b(?:tambah|ditambah|extra|ekstra|nambah)\b/i.test(text)) { lines.push({ text, status: 'cek', detail: 'Belum masuk hitungan' }); return; }
+      lines.push({ text, status: 'info', detail: '' });
+    });
+    return (r._an = { items, subs, lines, pilihan, cek: lines.filter(l => l.status === 'cek').length });
+  }
+
+  const NOTE_CHIP = {
+    masuk: '<span class="nl-chip nl-ok"><i class="fas fa-check"></i> Sudah terhitung</span>',
+    ganti: '<span class="nl-chip nl-sub"><i class="fas fa-exchange-alt"></i> {detail}</span>',
+    cek:   '<span class="nl-chip nl-warn"><i class="fas fa-exclamation-triangle"></i> BELUM terhitung — cek manual</span>',
+    info:  ''
+  };
+  function noteLinesHtml(r) {
+    return analyzeReservation(r).lines.map(l =>
+      '<div class="nl-line nl-' + l.status + '"><span class="nl-text">' + highlightKeywords(l.text) + '</span> ' +
+      NOTE_CHIP[l.status].replace('{detail}', escapeHtml(l.detail)) + '</div>').join('');
+  }
+
+  // Agregasi dapur: menu (untuk "Menu Utama") dan komponen (untuk "Total Komponen").
+  function buildKitchenData(data) {
+    const menuAgg = {}, comps = {};
+    const addComp = (rawName, qty, r, sourceMenu, note, choice) => {
+      const key = normKey(rawName);
+      if (!key) return;
+      const c = comps[key] || (comps[key] = { name: displayName(rawName), total: 0, items: [], sources: new Set(), choice: false });
+      if (displayName(rawName).length > c.name.length && !choice) c.name = displayName(rawName);
+      c.total += qty;
+      c.sources.add(sourceMenu);
+      c.items.push({ nama: r.nama, jam: r.jam, qty, sourceMenu, note: note || '' });
+      if (choice) c.choice = true;
+    };
+    data.forEach(r => {
+      const an = analyzeReservation(r);
+      an.items.forEach(it => {
+        if (!/ganti/i.test(it.name)) {
+          if (!menuAgg[it.name]) menuAgg[it.name] = { count: 0, earliestJam: r.jam };
+          menuAgg[it.name].count += it.qty;
+          if (r.jam < menuAgg[it.name].earliestJam) menuAgg[it.name].earliestJam = r.jam;
+        }
+        const recipe = parseRecipe(it.name);
+        if (recipe.length) {
+          recipe.forEach(c => {
+            const pilih = c.choice ? an.pilihan[normKey(c.name)] : null;
+            const nama = pilih || c.name.split('/').map(a => a.trim()).filter(Boolean).join(' / ');
+            addComp(nama, it.qty * c.per, r, it.name, c.note + (c.choice && !pilih ? ' pilihan: lihat catatan' : ''), c.choice && !pilih);
+          });
+        } else if (isSeparateItem(it)) {
+          addComp(cleanItemName(it.name, it.qty), it.qty, r, 'Dipesan terpisah', '', false);
+        }
+      });
+      an.subs.forEach(s => {
+        addComp(s.from, -s.qty, r, 'Diganti \u2192 ' + s.tos.map(t => t.name).join(', '), '', false);
+        s.tos.forEach(t => { if (t.add) addComp(t.name, s.qty, r, 'Pengganti ' + s.from, '', false); });
+      });
+    });
+    return { menuAgg, comps };
+  }
+
+  // ============================================================
   // RENDER FLOOR
   // ============================================================
   function renderFloor(data) {
@@ -1076,7 +1307,7 @@
         combinedMenus.push({ name: r.menu, quantity: 1, isExtra: false });
       }
       if (r.tambahan) {
-        const detectedExtras = parseExtraOrdersFromNotes(r.tambahan);
+        const detectedExtras = extrasFor(r);
         if (detectedExtras.length > 0) combinedMenus = [...combinedMenus, ...detectedExtras];
       }
 
@@ -1149,7 +1380,10 @@
 
     const notesCountEl = document.getElementById('notesCount');
     if (notesList.length > 0) {
-      notesCountEl.textContent = notesList.length + ' catatan';
+      const perluCek = notesList.filter(r => analyzeReservation(r).cek > 0).length;
+      notesCountEl.textContent = notesList.length + ' catatan' + (perluCek ? ' \u00b7 ' + perluCek + ' perlu dicek' : '');
+      notesCountEl.style.background = perluCek ? '#fee2e2' : '#fef3c7';
+      notesCountEl.style.color = perluCek ? '#b91c1c' : '#b45309';
       notesCountEl.style.display = 'inline-block';
     } else {
       notesCountEl.style.display = 'none';
@@ -1162,7 +1396,7 @@
           '<div class="note-time-badge">' + r.jam + '</div>' +
           '<div class="note-body">' +
             '<span class="note-guest-name"><i class="fas fa-user" style="font-size:0.7rem; opacity:0.6;"></i> ' + escapeHtml(r.nama) + ' &nbsp;&middot;&nbsp; ' + r.jumlah + ' org</span>' +
-            '<div class="note-text">' + highlightKeywords(String(r.tambahan)) + '</div>' +
+            '<div class="note-lines">' + noteLinesHtml(r) + '</div>' +
           '</div>' +
         '</div>';
     });
@@ -1175,42 +1409,11 @@
         '</div>';
     }
 
-    // --- AGGREGASI MENU & KOMPONEN ---
-    // ✅ menuAgg menyimpan juga "earliestJam" -- reservasi tercepat yang butuh
-    // menu itu -- supaya dapur tahu urutan prioritas penyiapan, bukan cuma jumlahnya.
-    const menuAgg = {};
+    // --- AGGREGASI MENU & KOMPONEN (lihat buildKitchenData) ---
+    const kd = buildKitchenData(data);
+    const menuAgg = kd.menuAgg;
     globalCompDetails = {};
-
-    data.forEach(r => {
-      const processItem = (name, qty, sourceLabel) => {
-        if (!menuAgg[name]) menuAgg[name] = { count: 0, earliestJam: r.jam };
-        menuAgg[name].count += qty;
-        if (r.jam < menuAgg[name].earliestJam) menuAgg[name].earliestJam = r.jam;
-        const details = menuDetailsCache[name];
-        if (details && details.length > 0) {
-          details.forEach(comp => {
-            const clean = comp.trim();
-            if (!globalCompDetails[clean]) {
-              globalCompDetails[clean] = { total: 0, items: [], sources: new Set() };
-            }
-            globalCompDetails[clean].total += qty;
-            globalCompDetails[clean].sources.add(name);
-            globalCompDetails[clean].items.push({ nama: r.nama, jam: r.jam, qty, sourceMenu: name });
-          });
-        }
-      };
-
-      if (r.menus && r.menus.length) {
-        // ✅ Fallback ke 1 kalau quantity kosong/invalid, biar agregasi tidak jadi NaN
-        r.menus.forEach(item => processItem(item.name, parseInt(item.quantity) || 1, 'Menu Utama'));
-      } else if (r.menu) {
-        processItem(r.menu, 1, 'Menu Utama');
-      }
-
-      if (r.tambahan) {
-        parseExtraOrdersFromNotes(r.tambahan).forEach(extra => processItem(extra.name, extra.quantity, 'Request Tambahan'));
-      }
-    });
+    Object.keys(kd.comps).forEach(k => { if (kd.comps[k].total !== 0) globalCompDetails[kd.comps[k].name] = kd.comps[k]; });
 
     document.getElementById('kitchenStatMenu').innerText = Object.keys(menuAgg).length;
     document.getElementById('kitchenStatComp').innerText = Object.keys(globalCompDetails).length;
@@ -1239,7 +1442,8 @@
       const sourceArray = Array.from(d.sources);
       let sourceText = 'Utk: ' + sourceArray.slice(0, 4).join(', ');
       if (sourceArray.length > 4) sourceText += ', dll';
-
+      const pilihanBadge = d.choice ? ' <span class="nl-chip nl-warn"><i class="fas fa-exclamation-triangle"></i> Pilihan lauk \u2014 cek catatan</span>' : '';
+      const minusBadge   = d.total < 0 ? ' <span class="nl-chip nl-warn">Minus \u2014 cek penggantian</span>' : '';
       // ✅ Jam tercepat di antara semua reservasi yang butuh komponen ini -- prioritas prep.
       const earliestJam = d.items.reduce((min, it) => (it.jam < min ? it.jam : min), d.items[0].jam);
       const timer        = getTimerData(earliestJam);
@@ -1251,7 +1455,7 @@
       compCont.innerHTML +=
         '<div class="prep-item clickable" onclick="showComponentDetail(' + compNameJs + ')" style="cursor:pointer;">' +
           '<div class="prep-info">' +
-            '<span class="prep-name"><i class="fas fa-search-plus" style="color:var(--primary); font-size:0.8rem; margin-right:4px;"></i> ' + escapeHtml(name) + topBadge + '</span>' +
+            '<span class="prep-name"><i class="fas fa-search-plus" style="color:var(--primary); font-size:0.8rem; margin-right:4px;"></i> ' + escapeHtml(name) + topBadge + pilihanBadge + minusBadge + '</span>' +
             '<span class="prep-sources">' + escapeHtml(sourceText) + '</span>' +
             '<span class="countdown-badge ' + timer.class + '" style="margin-top:4px;"><i class="fas fa-clock"></i> Perlu jam ' + earliestJam + '</span>' +
           '</div>' +
@@ -1341,21 +1545,31 @@
       if (calc.menus.length > 0) {
         menuListHtml = calc.menus.map(item =>
           '<div class="cashier-menu-item">' +
-            '<span class="cmenu-name">' + escapeHtml(item.name) + '</span>' +
+            '<span class="cmenu-name">' + escapeHtml(item.name) +
+              (item.harga > 0
+                ? '<small class="cmenu-calc">' + item.qty + ' \u00d7 ' + formatRupiah(item.harga) + '</small>'
+                : (/^(ots|custom)\b/i.test(item.name) ? '' : '<small class="cmenu-calc cmenu-nol">\u26a0 harga belum ada \u2014 tidak masuk total</small>')) +
+            '</span>' +
             '<span class="cmenu-qty">x' + item.qty + '</span>' +
             '<span class="cmenu-price">' + (item.harga > 0 ? formatRupiah(item.line) : '<span style="color:#ccc;">-</span>') + '</span>' +
           '</div>'
-        ).join('');
+        ).join('') +
+        '<div class="cashier-menu-item cmenu-sum"><span class="cmenu-name">Jumlah ' + calc.menus.length + ' baris pesanan' +
+          (calc.menus.filter(m => !(m.harga > 0)).length ? ' (' + calc.menus.filter(m => !(m.harga > 0)).length + ' tanpa harga)' : '') +
+          '</span><span class="cmenu-price">' + formatRupiah(calc.subTotal) + '</span></div>';
       } else {
         menuListHtml = '<div style="font-size:0.8rem; color:#bbb; font-style:italic;">Menu belum dipilih</div>';
       }
 
       // Catatan tambahan
+      const an = analyzeReservation(r);
       const catatanHtml = r.tambahan
-        ? '<div class="cashier-note-box">' +
-            '<div class="cashier-note-title"><i class="fas fa-exclamation-triangle"></i> Catatan Tambahan</div>' +
-            '<div class="cashier-note-text">' + escapeHtml(String(r.tambahan)) + '</div>' +
-            '<span class="cashier-note-warning"><i class="fas fa-info-circle"></i> Periksa manual — kemungkinan ada item yang belum terhitung.</span>' +
+        ? '<div class="cashier-note-box' + (an.cek ? '' : ' cashier-note-aman') + '">' +
+            '<div class="cashier-note-title"><i class="fas fa-' + (an.cek ? 'exclamation-triangle' : 'clipboard-check') + '"></i> Catatan Tambahan' +
+              (an.cek ? ' \u2014 ' + an.cek + ' BELUM terhitung' : ' \u2014 semua sudah dicek') + '</div>' +
+            '<div class="note-lines">' + noteLinesHtml(r) + '</div>' +
+            '<span class="cashier-note-warning"><i class="fas fa-info-circle"></i> ' +
+              (an.cek ? 'Total di atas BELUM memuat baris bertanda merah. Hitung manual lalu tambahkan.' : 'Penggantian menu tidak mengubah harga. Cek manual bila ada selisih.') + '</span>' +
           '</div>'
         : '';
 
@@ -1421,6 +1635,8 @@
             '</div>' +
             '<div class="cashier-time-badge">' + r.jam + '</div>' +
           '</div>' +
+
+          (an.cek ? '<div class="cashier-alert"><i class="fas fa-exclamation-triangle"></i> ' + an.cek + ' catatan belum terhitung di total ini \u2014 lihat bagian Catatan di bawah.</div>' : '') +
 
           // HERO (jawaban langsung: berapa yang harus ditagih sekarang)
           heroHtml +
@@ -1502,7 +1718,7 @@
           '<div style="flex:1;">' +
             '<span style="font-weight:600; display:block; font-size:0.95rem; color:var(--dark);">' + escapeHtml(item.nama) + '</span>' +
             '<span style="font-size:0.8rem; color:#666; display:flex; align-items:center; gap:6px;">' +
-              '<i class="far fa-clock"></i> ' + item.jam + ' &bull; <span style="font-style:italic;">' + escapeHtml(item.sourceMenu) + '</span>' +
+              '<i class="far fa-clock"></i> ' + item.jam + ' &bull; <span style="font-style:italic;">' + escapeHtml(item.sourceMenu) + '</span>' + (item.note ? ' <span style="color:#b45309;">' + escapeHtml(item.note) + '</span>' : '') +
             '</span>' +
           '</div>' +
           '<span style="font-weight:700; color:var(--primary-dark); font-size:1.1rem; background:#eee; padding:4px 10px; border-radius:6px;">' + item.qty + '</span>' +
