@@ -113,7 +113,8 @@ function fail(code, message) {
 // Memeriksa dan membersihkan isi permintaan. Mengembalikan {ok:true, data} atau {ok:false, code, message}.
 function validateRequest(body, now = Date.now()) {
   const b = body && typeof body === "object" ? body : {};
-  if (b.website) return fail("spam", "Permintaan ditolak."); // honeypot: manusia tak mengisinya
+  // Kolom jebakan "website" SENGAJA diabaikan (2026-12-27): isi-otomatis Chrome mengisinya dan tamu asli ikut ditolak.
+  // Jangan dihidupkan lagi; spam sudah dibatasi per IP, per nomor, kapasitas, dan persetujuan admin.
 
   const date = String(b.date || "");
   if (!isIsoDate(date)) return fail("tanggal", "Tanggal tidak valid.");

@@ -604,7 +604,8 @@ async function submitReservationHandler(req, res) {
   }
   const v = validateRequest(req.body);
   if (!v.ok) {
-    res.status(v.code === "spam" ? 403 : 400).json({ code: v.code, message: v.message });
+    logger.warn(`submitReservation ditolak: ${v.code}`); // tanpa data tamu
+    res.status(400).json({ code: v.code, message: v.message });
     return;
   }
   const d = v.data;
@@ -684,6 +685,7 @@ async function submitReservationHandler(req, res) {
     res.status(200).json({ ok: true, id: reqRef.id });
   } catch (err) {
     if (err instanceof SubmitError) {
+      logger.warn(`submitReservation ditolak: ${err.code}`);
       res.status(err.status).json({ code: err.code, message: err.message });
       return;
     }

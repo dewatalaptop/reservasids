@@ -111,9 +111,9 @@ test("validateRequest: normalisasi nomor dan isi baku", () => {
   assert.equal(r.ok, true);
   assert.equal(r.data.nomorHp, "6281234567890");
 });
-test("validateRequest: honeypot, tanggal lewat, jauh, jam, jumlah, HP, menu", () => {
+test("validateRequest: kolom jebakan diabaikan, tanggal lewat, jauh, jam, jumlah, HP, menu", () => {
   const bad = (o) => S.validateRequest(good(o));
-  assert.equal(bad({ website: "x" }).code, "spam");
+  assert.equal(S.validateRequest(good({ website: "PT Contoh" })).ok, true); // isi-otomatis Chrome tidak boleh menolak tamu
   assert.equal(bad({ date: "2020-01-01" }).code, "tanggal");
   assert.equal(bad({ date: S.addDays(S.todayWIB(), 400) }).code, "tanggal");
   assert.equal(bad({ date: "2026-02-31" }).code, "tanggal");
@@ -198,9 +198,9 @@ test("handler: batas permintaan per nomor dan per IP", async () => {
   }
   assert.equal(last.status, 429);
 });
-test("handler: honeypot dan metode salah", async () => {
+test("handler: kolom jebakan terisi tetap diterima; metode salah ditolak", async () => {
   const h = load(makeDb(baseSeed()));
-  assert.equal((await call(h, good({ website: "http://spam" }))).status, 403);
+  assert.equal((await call(h, good({ website: "PT Contoh" }))).status, 200);
   const res = { status(c) { this.c = c; return this; }, json() {} };
   await h({ method: "GET" }, res);
   assert.equal(res.c, 405);
